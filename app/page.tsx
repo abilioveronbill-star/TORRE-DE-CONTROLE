@@ -174,9 +174,6 @@ function getNextDestination(trip: Trip | undefined): string {
   if (!trip) {
     return "Disponível (Sem viagem)";
   }
-  if (trip.status === "Finalizada") {
-    return "Viagem Finalizada";
-  }
   const stops = getTripDeliveryStops(trip);
   // Find first stop that is not completed
   const nextStop = stops.find(s => {
@@ -185,6 +182,9 @@ function getNextDestination(trip: Trip | undefined): string {
   });
   if (nextStop) {
     return nextStop.destino.trim() || "(Preencher Destino)";
+  }
+  if (stops.length > 0) {
+    return stops[stops.length - 1].destino.trim();
   }
   return trip.destinationCity || trip.macro || "Sem Destino";
 }
@@ -594,7 +594,7 @@ export default function Page() {
   // Search & Filters
   const [searchTerm, setSearchTerm] = React.useState("");
   const [searchInputValue, setSearchInputValue] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState("TODOS");
+  const [statusFilter, setStatusFilter] = React.useState("FINALIZADA");
   const [tripVehicleSearch, setTripVehicleSearch] = React.useState("");
   const [tripDriverSearch, setTripDriverSearch] = React.useState("");
   const [dashboardSearchQuery, setDashboardSearchQuery] = React.useState("");
@@ -1172,11 +1172,10 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
 
   const handleAddTrip = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formTripPlate || !formTripDriver || !formTripDestinationCity) return;
+    if (!formTripPlate || !formTripDriver || !formTripDestinationName) return;
 
-    const finalDestCity = formTripDestinationCity;
     const finalDestName = formTripDestinationName || "CD Central";
-    const macroVal = `${finalDestCity} (${finalDestName})`;
+    const macroVal = finalDestName;
 
     const vehicleObj = vehicles.find(v => v.plate.toUpperCase() === formTripPlate.toUpperCase());
     const fleetNum = vehicleObj ? vehicleObj.fleetNumber.replace("#F-", "") : "135";
@@ -1188,8 +1187,8 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
       assistantName: formTripAssistant || undefined,
       status: formTripStatus,
       macro: macroVal,
-      originCity: formTripDestinationCity,
-      destinationCity: finalDestCity,
+      originCity: "São Paulo, SP",
+      destinationCity: finalDestName,
       destinationName: finalDestName,
       observations: formTripObservations || undefined,
       departureTime: formTripTime || liveClock.substring(0, 5),
@@ -1199,6 +1198,15 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
       signalization: formTripStatus === "Alerta" ? "Excesso Velocidade" : "Há menos de 1 min",
       date: new Date().toLocaleDateString("pt-BR"),
       fleetNumber: fleetNum,
+      stops: [
+        {
+          destino: finalDestName.toUpperCase(),
+          inicio: formTripTime || liveClock.substring(0, 5),
+          chegada: "--:--",
+          status: "EM ANDAMENTO",
+          observacao: formTripObservations || "Início do trajeto.",
+        }
+      ]
     };
 
     const updated = [newTrip, ...trips];
@@ -1239,7 +1247,40 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   const handleUpdateTripField = (tripId: string, fieldName: string, value: any) => {
     const updated = trips.map(t => {
       if (t.id === tripId) {
-        return { ...t, [fieldName]: value };
+        let updatedTrip = { ...t, [fieldName]: value };
+
+        // If trip status is updated to "Finalizada", automatically finalize all stops & set finalKm if not set
+        if (fieldName === "status" && value === "Finalizada") {
+          const currentStops = getTripDeliveryStops(t).map(stop => {
+            const hasArrival = stop.chegada && stop.chegada !== "--:--" && stop.chegada !== "PENDENTE";
+            return {
+              ...stop,
+              status: "ROTA FINALIZADA",
+              chegada: hasArrival ? stop.chegada : liveClock
+            };
+          });
+          updatedTrip.stops = currentStops;
+          
+          if (updatedTrip.finalKm === "--" || !updatedTrip.finalKm) {
+            updatedTrip.finalKm = (updatedTrip.initialKm || 100000) + 350;
+          }
+        }
+        
+        // If trip status is updated to "Em Trânsito", and all stops are finalized, reopen them to EM ANDAMENTO / PENDENTE
+        if (fieldName === "status" && value === "Em Trânsito") {
+          const currentStops = getTripDeliveryStops(t);
+          const allFinalized = currentStops.every(s => s.status === "ROTA FINALIZADA");
+          if (allFinalized && currentStops.length > 0) {
+            const updatedStops = currentStops.map((stop, sIdx) => ({
+              ...stop,
+              status: sIdx === 0 ? "EM ANDAMENTO" : "PENDENTE",
+              chegada: "--:--"
+            }));
+            updatedTrip.stops = updatedStops;
+          }
+        }
+
+        return updatedTrip;
       }
       return t;
     });
@@ -1269,7 +1310,32 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
         }
 
         currentStops[stopIndex] = targetStop;
-        return { ...t, stops: currentStops };
+        
+        let updatedTrip = { ...t, stops: currentStops };
+
+        // Perform bidirectional status communication
+        if (field === "status") {
+          const allFinalized = currentStops.every(stop => 
+            stop.status === "ROTA FINALIZADA" || stop.status === "CONCLUIDO" || stop.status === "FINALIZADA"
+          );
+          
+          if (allFinalized) {
+            updatedTrip.status = "Finalizada";
+            if (updatedTrip.finalKm === "--" || !updatedTrip.finalKm) {
+              updatedTrip.finalKm = (updatedTrip.initialKm || 100000) + 350;
+            }
+          } else {
+            // If any stop is "EM ANDAMENTO" or "CHEGADA NO CLIENTE", ensure the trip status is "Em Trânsito" or "Alerta" (but not "Finalizada")
+            const anyActive = currentStops.some(stop => 
+              stop.status === "EM ANDAMENTO" || stop.status === "CHEGADA NO CLIENTE"
+            );
+            if (anyActive && updatedTrip.status === "Finalizada") {
+              updatedTrip.status = "Em Trânsito";
+            }
+          }
+        }
+
+        return updatedTrip;
       }
       return t;
     });
@@ -2663,31 +2729,46 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                           </td>
                           <td className="px-4 py-3.5">
                             <button
-                              onClick={() => handleViewDriverRouteByTrip(trip)}
+                              onClick={() => {
+                                setSelectedActiveTripId(trip.id);
+                                setActiveTab("active_trips");
+                                triggerToast(`Direcionado para Viagens Ativas: editando Boletim ${trip.id}`);
+                              }}
                               className="font-medium text-blue-600 hover:text-blue-800 hover:underline cursor-pointer flex items-center gap-1 text-left transition-colors font-sans group"
-                              title="Clique para ver perfil do motorista e trajeto percorrido"
+                              title="Clique para ir direto para a página de Viagens Ativas e editar este boletim"
                             >
                               <span className="font-semibold">{trip.driverName}</span>
                               <Eye className="h-3 w-3 text-slate-400 group-hover:text-blue-600 transition-colors shrink-0" />
                             </button>
                           </td>
                           <td className="px-4 py-3.5">
-                            <span className="px-2 py-0.5 text-xs font-bold text-amber-800 bg-amber-50 rounded border border-amber-200 inline-block font-sans mb-1">
+                            <span className="px-2 py-0.5 text-xs font-bold text-amber-800 bg-amber-50 rounded border border-amber-200 inline-block font-sans">
                               {getNextDestination(trip)}
                             </span>
-                            <div className="text-[10px] text-slate-500 font-medium">Final: {trip.macro}</div>
                           </td>
                           <td className="px-4 py-3.5 font-mono text-xs text-slate-600 font-semibold">{trip.departureTime}</td>
                           <td className="px-4 py-3.5 font-mono text-xs text-slate-600 font-semibold">{getTripArrivalTime(trip)}</td>
                           <td className="px-4 py-3.5">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              trip.status === "Alerta" ? "bg-red-100 text-red-800 border border-red-200" :
-                              trip.status === "Em Trânsito" ? "bg-emerald-100 text-emerald-800 border border-emerald-200" :
-                              trip.status === "Parado" ? "bg-amber-100 text-amber-800 border border-amber-200" :
-                              "bg-slate-100 text-slate-700 border border-slate-200"
-                            }`}>
-                              {trip.status}
-                            </span>
+                            <select
+                              value={trip.status}
+                              onChange={(e) => {
+                                const newStatus = e.target.value as TripStatus;
+                                handleUpdateTripField(trip.id, "status", newStatus);
+                                triggerToast(`Status da viagem ${trip.id} alterado para ${newStatus}`);
+                              }}
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider cursor-pointer border focus:outline-none ${
+                                trip.status === "Alerta" ? "bg-red-100 text-red-800 border-red-200" :
+                                trip.status === "Em Trânsito" ? "bg-emerald-100 text-emerald-800 border-emerald-200" :
+                                trip.status === "Parado" ? "bg-amber-100 text-amber-800 border-amber-200" :
+                                trip.status === "Finalizada" ? "bg-blue-100 text-blue-800 border-blue-200" :
+                                "bg-slate-100 text-slate-700 border-slate-200"
+                              }`}
+                            >
+                              <option value="Em Trânsito" className="bg-white text-slate-800">Em Trânsito</option>
+                              <option value="Alerta" className="bg-white text-red-800">Alerta</option>
+                              <option value="Parado" className="bg-white text-amber-800">Parado</option>
+                              <option value="Finalizada" className="bg-white text-blue-800">Finalizada</option>
+                            </select>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <button
@@ -3072,8 +3153,8 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                         {/* Summary Block + KM Control Block Row */}
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                           
-                          {/* Metadata Grid (Motorista, Ajudante, Frota, Placa) */}
-                          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm grid grid-cols-2 md:grid-cols-4 gap-4 items-center min-h-[104px]">
+                          {/* Metadata Grid (Motorista, Ajudante, Frota, Placa, KM Inicial, KM Final, KM Rodado) */}
+                          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-7 gap-4 items-center min-h-[104px]">
                             {/* Column 1: Motorista */}
                             <div className="flex flex-col">
                               <span className="text-[10px] font-black text-slate-400 tracking-wider uppercase block">MOTORISTA</span>
@@ -3122,6 +3203,50 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                                 onChange={(e) => handleUpdateTripField(currentTrip.id, "plate", e.target.value)}
                               />
                               <span className="text-[10px] text-slate-400 font-medium mt-1">Mercosul Brasil</span>
+                            </div>
+
+                            {/* Column 5: KM Inicial */}
+                            <div className="flex flex-col border-l border-slate-100 pl-4">
+                              <span className="text-[10px] font-black text-slate-400 tracking-wider uppercase block">KM INICIAL</span>
+                              <input
+                                type="number"
+                                className="text-base font-extrabold text-slate-900 bg-transparent border-b border-transparent focus:border-slate-300 focus:outline-none mt-1 leading-none py-0.5 font-mono"
+                                value={currentTrip.initialKm}
+                                onChange={(e) => handleUpdateTripField(currentTrip.id, "initialKm", Number(e.target.value))}
+                              />
+                              <span className="text-[10px] text-slate-400 font-medium mt-1">Odômetro Início</span>
+                            </div>
+
+                            {/* Column 6: KM Final */}
+                            <div className="flex flex-col border-l border-slate-100 pl-4">
+                              <span className="text-[10px] font-black text-slate-400 tracking-wider uppercase block">KM FINAL</span>
+                              <input
+                                type="text"
+                                className="text-base font-extrabold text-slate-900 bg-transparent border-b border-transparent focus:border-slate-300 focus:outline-none mt-1 leading-none py-0.5 font-mono"
+                                value={currentTrip.finalKm === "--" ? "" : currentTrip.finalKm}
+                                placeholder="Pendente"
+                                onChange={(e) => handleUpdateTripField(currentTrip.id, "finalKm", e.target.value || "--")}
+                              />
+                              <span className="text-[10px] text-indigo-500 font-extrabold mt-1 tracking-wider uppercase">FIM DA ROTA</span>
+                            </div>
+
+                            {/* Column 7: KM Rodado */}
+                            <div className="flex flex-col border-l border-slate-100 pl-4 text-right">
+                              <span className="text-[10px] font-black text-slate-400 tracking-wider uppercase block">KM RODADO</span>
+                              <div className="text-base font-extrabold text-[#10b981] mt-1 leading-none py-0.5 font-mono flex items-baseline justify-end gap-0.5">
+                                <span>
+                                  {(() => {
+                                    const initKm = Number(currentTrip.initialKm);
+                                    const finKm = Number(currentTrip.finalKm);
+                                    if (!isNaN(initKm) && !isNaN(finKm) && finKm >= initKm) {
+                                      return (finKm - initKm).toLocaleString("pt-BR");
+                                    }
+                                    return "0";
+                                  })()}
+                                </span>
+                                <span className="text-[9px] text-slate-400 font-bold lowercase">km</span>
+                              </div>
+                              <span className="text-[10px] text-slate-400 font-medium mt-1">Total Calculado</span>
                             </div>
                           </div>
 
@@ -4809,37 +4934,6 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                 </div>
               </div>
 
-              {/* Row 3: Ponto de Partida & Cidade Destino Final */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1 uppercase tracking-wider">
-                    PONTO DE PARTIDA (CIDADE ORIGEM) *
-                  </label>
-                  <input 
-                    type="text" 
-                    placeholder="EX: São Paulo, SP" 
-                    required
-                    value={formTripOriginCity}
-                    onChange={(e) => setFormTripOriginCity(e.target.value)}
-                    className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white focus:border-black focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1 uppercase tracking-wider">
-                    CIDADE DESTINO FINAL *
-                  </label>
-                  <input 
-                    type="text" 
-                    placeholder="EX: Curitiba, PR" 
-                    required
-                    value={formTripDestinationCity}
-                    onChange={(e) => setFormTripDestinationCity(e.target.value)}
-                    className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white focus:border-black focus:outline-none"
-                  />
-                </div>
-              </div>
-
               {/* Row 4: Destino Nome & Horário Atual */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
@@ -5287,10 +5381,6 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                           <span className="text-slate-400">PLACA:</span>
                           <span className="font-bold text-white font-mono">{selectedDriverTrip.plate}</span>
                         </div>
-                        <div className="flex justify-between text-[10px]">
-                          <span className="text-slate-400">DESTINO FINAL:</span>
-                          <span className="font-bold text-white">{selectedDriverTrip.macro}</span>
-                        </div>
                         <div className="flex justify-between items-center text-[10px] bg-amber-950/40 p-1.5 rounded border border-amber-900/30">
                           <span className="text-amber-400 font-extrabold uppercase">PRÓXIMO DESTINO:</span>
                           <span className="font-extrabold text-amber-300 font-sans">{getNextDestination(selectedDriverTrip)}</span>
@@ -5331,7 +5421,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                     </h2>
                     <p className="text-xs text-slate-500 mt-1">
                       {selectedDriverTrip 
-                        ? `Monitoramento em tempo real do trajeto ativo para ${selectedDriverTrip.macro}`
+                        ? "Monitoramento em tempo real do trajeto ativo e das etapas programadas"
                         : "Histórico do último trajeto concluído com sucesso por este motorista"
                       }
                     </p>
