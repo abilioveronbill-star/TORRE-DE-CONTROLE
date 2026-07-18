@@ -3073,7 +3073,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                           
                           {/* Metadata Grid (Motorista, Ajudante, Frota, Placa) */}
-                          <div className="lg:col-span-8 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm grid grid-cols-2 md:grid-cols-4 gap-4 items-center min-h-[104px]">
+                          <div className="lg:col-span-12 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm grid grid-cols-2 md:grid-cols-4 gap-4 items-center min-h-[104px]">
                             {/* Column 1: Motorista */}
                             <div className="flex flex-col">
                               <span className="text-[10px] font-black text-slate-400 tracking-wider uppercase block">MOTORISTA</span>
@@ -3122,61 +3122,6 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                                 onChange={(e) => handleUpdateTripField(currentTrip.id, "plate", e.target.value)}
                               />
                               <span className="text-[10px] text-slate-400 font-medium mt-1">Mercosul Brasil</span>
-                            </div>
-                          </div>
-
-                          {/* Dark Blue: Controle de KM Rodado */}
-                          <div className="lg:col-span-4 bg-[#0e1726] text-white p-5 rounded-2xl flex flex-col justify-between shadow-sm border border-slate-800/80">
-                            <div className="flex justify-between items-center w-full">
-                              <span className="text-[9px] font-extrabold text-slate-400 tracking-wider uppercase">
-                                CONTROLE DE KM RODADO
-                              </span>
-                              <span className="bg-sky-500/20 text-sky-400 border border-sky-500/30 text-[8px] font-black tracking-widest px-1.5 py-0.5 rounded leading-none">
-                                REAL-TIME
-                              </span>
-                            </div>
-
-                            <div className="grid grid-cols-3 gap-2 mt-4 items-center">
-                              {/* INICIAL */}
-                              <div className="flex flex-col">
-                                <span className="text-[9px] font-bold text-slate-400 uppercase leading-none block">INICIAL</span>
-                                <input
-                                  type="number"
-                                  className="text-lg font-black font-mono bg-transparent border-b border-transparent focus:border-slate-500 focus:outline-none mt-1.5 text-white w-full leading-none"
-                                  value={currentTrip.initialKm}
-                                  onChange={(e) => handleUpdateTripField(currentTrip.id, "initialKm", Number(e.target.value))}
-                                />
-                              </div>
-
-                              {/* FINAL */}
-                              <div className="flex flex-col border-l border-slate-800 pl-2">
-                                <span className="text-[9px] font-bold text-slate-400 uppercase leading-none block text-center">FINAL</span>
-                                <input
-                                  type="text"
-                                  className="text-lg font-black font-mono bg-slate-800 text-white rounded-lg border border-slate-700 focus:border-emerald-500 text-center px-1.5 py-0.5 mt-1 focus:outline-none w-full"
-                                  value={currentTrip.finalKm === "--" ? "" : currentTrip.finalKm}
-                                  placeholder="KM"
-                                  onChange={(e) => handleUpdateTripField(currentTrip.id, "finalKm", e.target.value || "--")}
-                                />
-                              </div>
-
-                              {/* RODADO */}
-                              <div className="flex flex-col border-l border-slate-800 pl-2 text-right">
-                                <span className="text-[9px] font-bold text-slate-400 uppercase leading-none block">RODADO</span>
-                                <div className="text-lg font-black font-mono text-[#10b981] mt-1.5 leading-none flex items-baseline justify-end gap-0.5">
-                                  <span>
-                                    {(() => {
-                                      const initKm = Number(currentTrip.initialKm);
-                                      const finKm = Number(currentTrip.finalKm);
-                                      if (!isNaN(initKm) && !isNaN(finKm) && finKm >= initKm) {
-                                        return (finKm - initKm).toLocaleString("pt-BR");
-                                      }
-                                      return "0";
-                                    })()}
-                                  </span>
-                                  <span className="text-[10px] text-slate-400 font-bold lowercase">km</span>
-                                </div>
-                              </div>
                             </div>
                           </div>
 
