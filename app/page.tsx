@@ -42,7 +42,9 @@ import {
   LogOut,
   LogIn,
   Key,
-  UserPlus
+  UserPlus,
+  Calendar,
+  FileSpreadsheet
 } from "lucide-react";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { supabase, getSupabaseClient, SUPABASE_SQL_DDL } from "@/lib/supabase";
@@ -205,7 +207,7 @@ function getTripArrivalTime(trip: Trip | undefined): string {
 // TYPES & SCHEMAS
 // -----------------------------------------------------------------------------
 
-type TripStatus = "Alerta" | "Em Trânsito" | "Parado" | "Finalizada";
+type TripStatus = "Alerta" | "Em Trânsito" | "Parado" | "Chegada no Cliente" | "CHEGADA NO CLIENTE" | "Finalizada";
 
 interface Trip {
   id: string;
@@ -274,6 +276,19 @@ interface ChatMessage {
   sender: "user" | "ai";
   text: string;
   timestamp: string;
+}
+
+// -----------------------------------------------------------------------------
+// DATE CONVERSION HELPER
+// -----------------------------------------------------------------------------
+function parsePtBrDate(dateStr: string | undefined): Date | null {
+  if (!dateStr) return null;
+  const parts = dateStr.split("/");
+  if (parts.length !== 3) return null;
+  const day = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10) - 1; // 0-indexed
+  const year = parseInt(parts[2], 10);
+  return new Date(year, month, day);
 }
 
 // -----------------------------------------------------------------------------
@@ -595,6 +610,8 @@ export default function Page() {
   const [searchTerm, setSearchTerm] = React.useState("");
   const [searchInputValue, setSearchInputValue] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("FINALIZADA");
+  const [startDateFilter, setStartDateFilter] = React.useState("");
+  const [endDateFilter, setEndDateFilter] = React.useState("");
   const [tripVehicleSearch, setTripVehicleSearch] = React.useState("");
   const [tripDriverSearch, setTripDriverSearch] = React.useState("");
   const [dashboardSearchQuery, setDashboardSearchQuery] = React.useState("");
@@ -606,15 +623,15 @@ export default function Page() {
   // -----------------------------------------------------------------------------
   const [supabaseUrlInput, setSupabaseUrlInput] = React.useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("displan_supabase_url") || process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kkxchkwphcjgsmledcts.supabase.co/rest/v1/";
+      return localStorage.getItem("displan_supabase_url") || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
     }
-    return "https://kkxchkwphcjgsmledcts.supabase.co/rest/v1/";
+    return "";
   });
   const [supabaseKeyInput, setSupabaseKeyInput] = React.useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("displan_supabase_key") || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "sb_publishable_8QBzY5XUp9ZjBSrHPqlqZw_Cen-a-rq";
+      return localStorage.getItem("displan_supabase_key") || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
     }
-    return "sb_publishable_8QBzY5XUp9ZjBSrHPqlqZw_Cen-a-rq";
+    return "";
   });
   const [supabaseStatus, setSupabaseStatus] = React.useState<"connected" | "disconnected" | "error" | "testing">("disconnected");
   const [isSupabaseSyncing, setIsSupabaseSyncing] = React.useState(false);
@@ -676,6 +693,7 @@ export default function Page() {
   const syncSingleTableToSupabase = async (key: string, data: any) => {
     try {
       const client = getActiveClient();
+      if (!client) return;
       if (key === "displan_drivers") {
         await client.from("dbo_motoristas").upsert(data);
       } else if (key === "displan_vehicles") {
@@ -691,8 +709,8 @@ export default function Page() {
       } else if (key === "displan_audit_logs") {
         await client.from("dbo_logs_auditoria").upsert(data);
       }
-    } catch (e) {
-      console.error(`Erro no auto-sync do Supabase para ${key}:`, e);
+    } catch (e: any) {
+      console.warn(`Erro no auto-sync do Supabase para ${key}:`, e?.message || e);
     }
   };
 
@@ -702,6 +720,16 @@ export default function Page() {
       setSupabaseErrorMsg(null);
       
       const client = getActiveClient();
+      if (!client) {
+        setSupabaseStatus("disconnected");
+        const msg = "Configuração do Supabase ausente ou pendente. Informe a URL e Chave nas configurações.";
+        setSupabaseErrorMsg(msg);
+        if (!silent) {
+          triggerToast(msg);
+        }
+        return { success: false, error: msg };
+      }
+
       const { error } = await client.from("dbo_motoristas").select("id").limit(1);
       
       if (error) {
@@ -728,9 +756,13 @@ export default function Page() {
       }
       return { success: true };
     } catch (e: any) {
-      console.error("Supabase connection error detail:", e?.message, e?.code, e);
       setSupabaseStatus("error");
-      const msg = e?.message || e?.details || "Erro de conexão ou credenciais inválidas.";
+      const isFetchError = e?.message === "Failed to fetch" || e?.name === "TypeError" || e?.message?.includes("fetch");
+      const msg = isFetchError 
+        ? "Não foi possível conectar ao servidor Supabase (URL inacessível ou erro de rede)."
+        : (e?.message || e?.details || "Erro de conexão ou credenciais inválidas.");
+      
+      console.warn("Falha no teste de conexão do Supabase:", msg);
       setSupabaseErrorMsg(msg);
       if (!silent) {
         triggerToast(`Erro ao conectar ao Supabase: ${msg}`);
@@ -747,6 +779,9 @@ export default function Page() {
     
     try {
       const client = getActiveClient();
+      if (!client) {
+        throw new Error("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
+      }
       if (drivers.length > 0) {
         const { error } = await client.from("dbo_motoristas").upsert(drivers);
         if (error) throw new Error(`Tabela Motoristas: ${error.message}`);
@@ -776,7 +811,7 @@ export default function Page() {
       triggerToast("Todos os dados foram enviados ao Supabase com sucesso!");
       addAuditLog("success", "Sincronização de envio ao Supabase concluída", "Supabase Sync");
     } catch (e: any) {
-      console.error("Upload sync error:", e);
+      console.warn("Erro de sincronização:", e?.message || e);
       setSupabaseErrorMsg(e.message);
       triggerToast(`Erro de sincronização: ${e.message}`);
       addAuditLog("error", `Falha na sincronização de envio: ${e.message}`, "Supabase Sync");
@@ -793,6 +828,9 @@ export default function Page() {
     
     try {
       const client = getActiveClient();
+      if (!client) {
+        throw new Error("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
+      }
       const { data: remoteDrivers, error: drvErr } = await client.from("dbo_motoristas").select("*");
       if (drvErr) throw new Error(`Tabela Motoristas: ${drvErr.message}`);
       
@@ -999,6 +1037,7 @@ export default function Page() {
   const [isVehicleModalOpen, setIsVehicleModalOpen] = React.useState(false);
   const [isOperatorModalOpen, setIsOperatorModalOpen] = React.useState(false);
   const [isDriverModalOpen, setIsDriverModalOpen] = React.useState(false);
+  const [isReportModalOpen, setIsReportModalOpen] = React.useState(false);
 
   // Form Fields - Trip
   const [formTripId, setFormTripId] = React.useState("");
@@ -1808,8 +1847,14 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     alertsCount: trips.filter(t => t.status === "Alerta").length,
     
     totalFleet: vehicles.length,
-    availableFleet: vehicles.filter(v => v.status === "DISPONÍVEL").length,
-    onRouteFleet: vehicles.filter(v => v.status === "EM ROTA").length,
+    availableFleet: vehicles.filter(v => {
+      const hasActive = trips.some(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+      return v.status !== "MANUTENÇÃO" && !hasActive;
+    }).length,
+    onRouteFleet: vehicles.filter(v => {
+      const hasActive = trips.some(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+      return hasActive;
+    }).length,
     maintenanceFleet: vehicles.filter(v => v.status === "MANUTENÇÃO").length,
 
     totalOperators: operators.length,
@@ -1828,16 +1873,54 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     const matchesStatus = statusFilter === "TODOS" || 
                           (statusFilter === "ALERTA" && t.status === "Alerta") ||
                           (statusFilter === "EM_TRANSITO" && t.status === "Em Trânsito") ||
-                          (statusFilter === "PARADO" && t.status === "Parado") ||
+                          (statusFilter === "PARADO" && (t.status === "Parado" || t.status === "Chegada no Cliente" || t.status === "CHEGADA NO CLIENTE")) ||
                           (statusFilter === "FINALIZADA" && t.status === "Finalizada") ||
-                          (statusFilter === "ATIVAS" && t.status !== "Finalizada");
-    return matchesSearch && matchesStatus;
+                          (statusFilter === "ATIVAS" && t.status !== "Finalizada") ||
+                          (statusFilter === "MANUTENÇÃO" && false);
+
+    let matchesDate = true;
+    if (t.date) {
+      const tripDate = parsePtBrDate(t.date);
+      if (tripDate) {
+        if (startDateFilter) {
+          const start = new Date(startDateFilter + "T00:00:00");
+          if (tripDate < start) matchesDate = false;
+        }
+        if (endDateFilter) {
+          const end = new Date(endDateFilter + "T23:59:59");
+          if (tripDate > end) matchesDate = false;
+        }
+      }
+    } else if (startDateFilter || endDateFilter) {
+      matchesDate = false;
+    }
+
+    return matchesSearch && matchesStatus && matchesDate;
   });
 
   const filteredVehicles = vehicles.filter(v => {
-    return v.plate.toLowerCase().includes(searchTerm.toLowerCase()) || 
-           v.model.toLowerCase().includes(searchTerm.toLowerCase()) ||
-           v.fleetNumber.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch = v.plate.toLowerCase().includes(searchTerm.toLowerCase()) || 
+                          v.model.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                          v.fleetNumber.toLowerCase().includes(searchTerm.toLowerCase());
+
+    const activeTrip = trips.find(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+
+    let matchesStatus = true;
+    if (statusFilter === "ATIVAS") {
+      matchesStatus = !!activeTrip;
+    } else if (statusFilter === "EM_TRANSITO") {
+      matchesStatus = !!activeTrip && activeTrip.status === "Em Trânsito";
+    } else if (statusFilter === "ALERTA") {
+      matchesStatus = !!activeTrip && activeTrip.status === "Alerta";
+    } else if (statusFilter === "PARADO") {
+      matchesStatus = !!activeTrip && (activeTrip.status === "Parado" || activeTrip.status === "Chegada no Cliente" || activeTrip.status === "CHEGADA NO CLIENTE");
+    } else if (statusFilter === "FINALIZADA") {
+      matchesStatus = !activeTrip;
+    } else if (statusFilter === "MANUTENÇÃO") {
+      matchesStatus = v.status === "MANUTENÇÃO";
+    }
+
+    return matchesSearch && matchesStatus;
   });
 
   const filteredOperators = operators.filter(o => {
@@ -2245,253 +2328,12 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
               <p className="text-sm text-slate-500 mt-1">Visão geral em tempo real de cargas ativas, alertas de sensores e produtividade.</p>
             </div>
 
-            {/* PESQUISA INSTANTÂNEA DE MOTORISTAS E CAMINHÕES (SUPER FÁCIL) */}
-            <div className="bg-gradient-to-r from-slate-50 to-slate-100 border border-slate-200 rounded-2xl p-5 mb-6 shadow-xs">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
-                    <Search className="h-4 w-4 text-sky-500" />
-                    <span>PESQUISA RÁPIDA DE MOTORISTAS E CAMINHÕES</span>
-                  </h3>
-                  <p className="text-xs text-slate-500">Encontre instantaneamente qualquer motorista ou veículo da frota, com status e ações rápidas.</p>
-                </div>
-                
-                {/* Search Bar Input */}
-                <div className="relative flex-grow max-w-lg w-full">
-                  <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="🔍 Digite o nome do motorista, placa, frota ou modelo..."
-                    value={dashboardSearchQuery}
-                    onChange={(e) => setDashboardSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-10 py-2.5 text-sm bg-white border border-slate-300 rounded-xl text-black placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-sky-500 transition-all shadow-inner font-sans font-medium"
-                  />
-                  {dashboardSearchQuery && (
-                    <button
-                      onClick={() => setDashboardSearchQuery("")}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
-                    >
-                      Limpar
-                    </button>
-                  )}
-                </div>
-              </div>
 
-              {/* Dynamic Search Results */}
-              {dashboardSearchQuery.trim() !== "" && (() => {
-                const query = dashboardSearchQuery.toLowerCase().trim();
-                const matchedDrivers = drivers.filter(d => 
-                  d.name.toLowerCase().includes(query) || 
-                  (d.cnh && d.cnh.toLowerCase().includes(query)) ||
-                  (d.phone && d.phone.toLowerCase().includes(query)) ||
-                  (d.status && d.status.toLowerCase().includes(query))
-                );
-                const matchedVehicles = vehicles.filter(v => 
-                  v.plate.toLowerCase().includes(query) || 
-                  (v.fleetNumber && v.fleetNumber.toLowerCase().includes(query)) ||
-                  v.model.toLowerCase().includes(query) ||
-                  (v.status && v.status.toLowerCase().includes(query))
-                );
-
-                const hasResults = matchedDrivers.length > 0 || matchedVehicles.length > 0;
-
-                return (
-                  <div className="mt-5 border-t border-slate-200/60 pt-4 space-y-4 animate-fade-in">
-                    {!hasResults ? (
-                      <p className="text-xs text-slate-400 text-center py-4 font-sans font-medium">
-                        Nenhum motorista ou caminhão encontrado para &quot;{dashboardSearchQuery}&quot;.
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                        {/* Driver Results */}
-                        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
-                          <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5 font-mono">
-                            <UserCheck className="h-3.5 w-3.5 text-blue-500" />
-                            <span>Motoristas ({matchedDrivers.length})</span>
-                          </h4>
-                          {matchedDrivers.length === 0 ? (
-                            <p className="text-xs text-slate-400 italic">Nenhum motorista corresponde à busca.</p>
-                          ) : (
-                            <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                              {matchedDrivers.map(drv => {
-                                // Find active trip for this driver
-                                const activeTrip = trips.find(t => t.driverName.toLowerCase() === drv.name.toLowerCase() && t.status !== "Finalizada");
-                                return (
-                                  <div key={drv.id} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-lg border border-slate-100 flex items-center justify-between gap-3 transition-colors">
-                                    <div className="flex items-center gap-3 min-w-0">
-                                      <div className="w-8 h-8 rounded-full bg-slate-200 flex-shrink-0 overflow-hidden border border-slate-200">
-                                        {drv.photo ? (
-                                          <img src={drv.photo} alt={drv.name} className="w-full h-full object-cover" />
-                                        ) : (
-                                          <div className="w-full h-full bg-slate-800 text-white flex items-center justify-center font-bold text-xs">
-                                            {drv.name.charAt(0)}
-                                          </div>
-                                        )}
-                                      </div>
-                                      <div className="min-w-0">
-                                        <p className="text-xs font-bold text-slate-900 truncate">{drv.name}</p>
-                                        <p className="text-[10px] text-slate-500 font-mono mt-0.5">
-                                          CNH: {drv.cnh} | {drv.phone}
-                                        </p>
-                                        <div className="flex items-center gap-1.5 mt-1">
-                                          <span className={`w-1.5 h-1.5 rounded-full ${
-                                            drv.status === "Disponível" ? "bg-emerald-500" :
-                                            drv.status === "Em Rota" ? "bg-blue-500 animate-pulse" : "bg-amber-500"
-                                          }`}></span>
-                                          <span className="text-[10px] font-bold text-slate-600">{drv.status || "Disponível"}</span>
-                                          {activeTrip && (
-                                            <span className="text-[9px] bg-blue-50 text-blue-700 border border-blue-100 px-1 rounded font-semibold font-mono">
-                                              Rota: {activeTrip.id}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    </div>
-                                    
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {activeTrip ? (
-                                        <button
-                                          onClick={() => {
-                                            handleViewDriverRouteByTrip(activeTrip);
-                                            triggerToast(`Mostrando trajeto de ${drv.name} no mapa.`);
-                                          }}
-                                          className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] py-1 px-2.5 rounded transition-all flex items-center gap-1 cursor-pointer"
-                                        >
-                                          <Navigation className="h-3 w-3" />
-                                          <span>Ver Trajeto</span>
-                                        </button>
-                                      ) : (
-                                        <button
-                                          onClick={() => {
-                                            setFormTripDriver(drv.name);
-                                            setIsTripModalOpen(true);
-                                            triggerToast(`Iniciando nova viagem para ${drv.name}`);
-                                          }}
-                                          className="bg-slate-800 hover:bg-black text-white font-bold text-[10px] py-1 px-2.5 rounded transition-all cursor-pointer"
-                                        >
-                                          <span>Escalar</span>
-                                        </button>
-                                      )}
-                                      <button
-                                        onClick={() => {
-                                          setSearchInputValue(drv.name);
-                                          setSearchTerm(drv.name);
-                                          triggerToast(`Filtrando viagens ativas para ${drv.name}`);
-                                        }}
-                                        className="bg-white hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] py-1 px-2.5 rounded transition-all cursor-pointer"
-                                        title="Filtrar viagens"
-                                      >
-                                        <Filter className="h-3 w-3" />
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Vehicle/Truck Results */}
-                        <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-xs">
-                          <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3 flex items-center gap-1.5 font-mono">
-                            <Truck className="h-3.5 w-3.5 text-emerald-500" />
-                            <span>Veículos / Caminhões ({matchedVehicles.length})</span>
-                          </h4>
-                          {matchedVehicles.length === 0 ? (
-                            <p className="text-xs text-slate-400 italic">Nenhum veículo corresponde à busca.</p>
-                          ) : (
-                            <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                              {matchedVehicles.map(v => {
-                                // Find active trip for this vehicle
-                                const activeTrip = trips.find(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
-                                return (
-                                  <div key={v.plate} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-lg border border-slate-100 flex items-center justify-between gap-3 transition-colors">
-                                    <div className="flex items-center gap-3 min-w-0">
-                                      <div className="p-2 bg-slate-200 rounded-lg text-slate-700 flex-shrink-0 border border-slate-200">
-                                        <Truck className="h-4 w-4" />
-                                      </div>
-                                      <div className="min-w-0">
-                                        <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                                          <span>{v.plate}</span>
-                                          {v.fleetNumber && (
-                                            <span className="text-[9px] uppercase font-mono font-extrabold bg-slate-200 px-1.5 py-0.5 rounded text-slate-600">
-                                              Frota {v.fleetNumber}
-                                            </span>
-                                          )}
-                                        </p>
-                                        <p className="text-[10px] text-slate-500 mt-0.5 truncate">{v.model}</p>
-                                        {activeTrip && (
-                                          <div className="text-[10px] text-amber-700 font-bold mt-1.5 flex items-center gap-1 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 w-fit">
-                                            <span className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-ping shrink-0"></span>
-                                            <span>Próx: <strong className="font-extrabold">{getNextDestination(activeTrip)}</strong></span>
-                                          </div>
-                                        )}
-                                        <div className="flex items-center gap-2 mt-1 flex-wrap">
-                                          <div className="flex items-center gap-1">
-                                            <span className={`w-1.5 h-1.5 rounded-full ${
-                                              v.status === "DISPONÍVEL" ? "bg-emerald-500" :
-                                              v.status === "EM ROTA" ? "bg-blue-500 animate-pulse" : "bg-red-500"
-                                            }`}></span>
-                                            <span className="text-[10px] font-bold text-slate-600 uppercase text-[9px]">{v.status || "DISPONÍVEL"}</span>
-                                          </div>
-                                          <span className="text-[9px] font-mono text-slate-400">Combustível: {v.fuelLevel}%</span>
-                                        </div>
-                                      </div>
-                                    </div>
-                                    
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {activeTrip ? (
-                                        <button
-                                          onClick={() => {
-                                            handleViewDriverRouteByTrip(activeTrip);
-                                            triggerToast(`Mostrando trajeto do veículo ${v.plate} no mapa.`);
-                                          }}
-                                          className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-[10px] py-1 px-2.5 rounded transition-all flex items-center gap-1 cursor-pointer"
-                                        >
-                                          <Navigation className="h-3 w-3" />
-                                          <span>Trajeto</span>
-                                        </button>
-                                      ) : (
-                                        <button
-                                          onClick={() => {
-                                            setFormTripPlate(v.plate);
-                                            setIsTripModalOpen(true);
-                                            triggerToast(`Iniciando nova viagem para o caminhão ${v.plate}`);
-                                          }}
-                                          className="bg-slate-800 hover:bg-black text-white font-bold text-[10px] py-1 px-2.5 rounded transition-all cursor-pointer"
-                                        >
-                                          <span>Escalar</span>
-                                        </button>
-                                      )}
-                                      <button
-                                        onClick={() => {
-                                          setSearchInputValue(v.plate);
-                                          setSearchTerm(v.plate);
-                                          triggerToast(`Filtrando viagens ativas para o caminhão ${v.plate}`);
-                                        }}
-                                        className="bg-white hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold text-[10px] py-1 px-2.5 rounded transition-all cursor-pointer"
-                                        title="Filtrar viagens"
-                                      >
-                                        <Filter className="h-3 w-3" />
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
 
             {/* Stats row for Monitoring - Updated to match image & added Maintenance */}
             {(() => {
               const activeTripsPercent = Math.round((stats.activeTrips / (stats.totalTrips || 1)) * 100);
-              const stoppedAtCustomer = trips.filter(t => t.status === "Parado").length;
+              const stoppedAtCustomer = trips.filter(t => t.status === "Parado" || t.status === "Chegada no Cliente" || t.status === "CHEGADA NO CLIENTE").length;
               const completedTripsPercent = Math.round((stats.completedTrips / (stats.totalTrips || 1)) * 100);
               const maintenancePercent = Math.round((stats.maintenanceFleet / (stats.totalFleet || 1)) * 100);
 
@@ -2630,6 +2472,90 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
               );
             })()}
 
+            {/* PAINEL DE PESQUISA POR DATA PARA RELATÓRIOS DE VIAGENS */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 mb-6 shadow-xs">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 bg-emerald-50 text-emerald-600 rounded-xl">
+                    <Calendar className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-slate-800 text-sm">Pesquisa por Data & Relatórios</h3>
+                    <p className="text-xs text-slate-500 mt-0.5">Filtre as viagens por período para consultas e relatórios gerenciais.</p>
+                  </div>
+                </div>
+                
+                {/* Quick Filters */}
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    onClick={() => {
+                      const today = new Date().toISOString().split("T")[0];
+                      setStartDateFilter(today);
+                      setEndDateFilter(today);
+                      triggerToast("Filtro: Viagens de Hoje");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-sans transition-colors cursor-pointer"
+                  >
+                    Hoje
+                  </button>
+                  <button
+                    onClick={() => {
+                      const yesterday = new Date();
+                      yesterday.setDate(yesterday.getDate() - 1);
+                      const yStr = yesterday.toISOString().split("T")[0];
+                      setStartDateFilter(yStr);
+                      setEndDateFilter(yStr);
+                      triggerToast("Filtro: Viagens de Ontem");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-sans transition-colors cursor-pointer"
+                  >
+                    Ontem
+                  </button>
+                  <button
+                    onClick={() => {
+                      const last7 = new Date();
+                      last7.setDate(last7.getDate() - 7);
+                      const start = last7.toISOString().split("T")[0];
+                      const end = new Date().toISOString().split("T")[0];
+                      setStartDateFilter(start);
+                      setEndDateFilter(end);
+                      triggerToast("Filtro: Últimos 7 dias");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-sans transition-colors cursor-pointer"
+                  >
+                    Últimos 7 dias
+                  </button>
+                  <button
+                    onClick={() => {
+                      const firstDay = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+                      const start = firstDay.toISOString().split("T")[0];
+                      const end = new Date().toISOString().split("T")[0];
+                      setStartDateFilter(start);
+                      setEndDateFilter(end);
+                      triggerToast("Filtro: Este Mês");
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-bold rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-sans transition-colors cursor-pointer"
+                  >
+                    Este Mês
+                  </button>
+                  {(startDateFilter || endDateFilter) && (
+                    <button
+                      onClick={() => {
+                        setStartDateFilter("");
+                        setEndDateFilter("");
+                        triggerToast("Filtros de data removidos");
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-extrabold rounded bg-red-50 hover:bg-red-100 text-red-600 font-sans transition-colors cursor-pointer"
+                    >
+                      Limpar Filtros
+                    </button>
+                  )}
+                </div>
+              </div>
+
+
+            </div>
+
             {/* Table Header Controls */}
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-sm">
               <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-slate-50">
@@ -2759,7 +2685,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider cursor-pointer border focus:outline-none ${
                                 trip.status === "Alerta" ? "bg-red-100 text-red-800 border-red-200" :
                                 trip.status === "Em Trânsito" ? "bg-emerald-100 text-emerald-800 border-emerald-200" :
-                                trip.status === "Parado" ? "bg-amber-100 text-amber-800 border-amber-200" :
+                                (trip.status === "Parado" || trip.status === "Chegada no Cliente" || trip.status === "CHEGADA NO CLIENTE") ? "bg-amber-100 text-amber-800 border-amber-200" :
                                 trip.status === "Finalizada" ? "bg-blue-100 text-blue-800 border-blue-200" :
                                 "bg-slate-100 text-slate-700 border-slate-200"
                               }`}
@@ -2767,6 +2693,8 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               <option value="Em Trânsito" className="bg-white text-slate-800">Em Trânsito</option>
                               <option value="Alerta" className="bg-white text-red-800">Alerta</option>
                               <option value="Parado" className="bg-white text-amber-800">Parado</option>
+                              <option value="Chegada no Cliente" className="bg-white text-amber-800">Chegada no Cliente</option>
+                              <option value="CHEGADA NO CLIENTE" className="bg-white text-amber-800">CHEGADA NO CLIENTE</option>
                               <option value="Finalizada" className="bg-white text-blue-800">Finalizada</option>
                             </select>
                           </td>
@@ -3582,6 +3510,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                     ) : (
                       filteredVehicles.map((v) => {
                         const activeTrip = trips.find(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+                        const displayStatus = v.status === "MANUTENÇÃO" ? "MANUTENÇÃO" : (activeTrip ? "EM ROTA" : "DISPONÍVEL");
                         return (
                           <tr key={v.plate} className="hover:bg-slate-50/70 transition-colors">
                             <td className="px-4 py-3.5 font-bold font-mono text-black">{v.plate}</td>
@@ -3589,11 +3518,11 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                             <td className="px-4 py-3.5 font-medium text-slate-900">{v.model}</td>
                             <td className="px-4 py-3.5 font-sans">
                               <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                                v.status === "EM ROTA" ? "bg-blue-100 text-blue-800" :
-                                v.status === "DISPONÍVEL" ? "bg-emerald-100 text-emerald-800" :
+                                displayStatus === "EM ROTA" ? "bg-blue-100 text-blue-800" :
+                                displayStatus === "DISPONÍVEL" ? "bg-emerald-100 text-emerald-800" :
                                 "bg-amber-100 text-amber-800"
                               }`}>
-                                {v.status}
+                                {displayStatus}
                               </span>
                             </td>
                             <td className="px-4 py-3.5">
@@ -4678,6 +4607,186 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
       {/* -----------------------------------------------------------------------
           CRUD MODALS / OVERLAYS
           ----------------------------------------------------------------------- */}
+
+      {/* -----------------------------------------------------------------------
+          CRUD MODALS / OVERLAYS
+          ----------------------------------------------------------------------- */}
+
+      {/* MODAL: Relatório de Viagens por Período */}
+      {isReportModalOpen && (() => {
+        const totalKmRodado = filteredTrips.reduce((acc, t) => {
+          const init = Number(t.initialKm) || 0;
+          const fin = Number(t.finalKm) || 0;
+          if (fin > init) {
+            return acc + (fin - init);
+          }
+          return acc;
+        }, 0);
+
+        const activeCount = filteredTrips.filter(t => t.status === "Em Trânsito" || t.status === "Alerta").length;
+        const finalizedCount = filteredTrips.filter(t => t.status === "Finalizada").length;
+        const stoppedCount = filteredTrips.filter(t => t.status === "Parado" || t.status === "Chegada no Cliente" || t.status === "CHEGADA NO CLIENTE").length;
+
+        return (
+          <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4 backdrop-blur-xs overflow-y-auto">
+            <div className="bg-white w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden my-8 animate-scale-up border border-slate-200">
+              
+              {/* Header */}
+              <div className="bg-slate-950 text-white px-6 py-5 flex items-center justify-between font-bold border-b border-slate-800">
+                <div className="flex items-center gap-2">
+                  <FileSpreadsheet className="h-5 w-5 text-emerald-400" />
+                  <div>
+                    <span className="text-sm tracking-wide uppercase block">Relatório Consolidado de Viagens</span>
+                    <span className="text-[10px] text-slate-400 font-medium font-sans block mt-0.5">
+                      {startDateFilter ? `De ${startDateFilter.split("-").reverse().join("/")}` : "Início"} até {endDateFilter ? `${endDateFilter.split("-").reverse().join("/")}` : "Hoje"}
+                    </span>
+                  </div>
+                </div>
+                <button 
+                  onClick={() => setIsReportModalOpen(false)} 
+                  className="text-slate-400 hover:text-white text-lg transition-colors cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+                
+                {/* Print layout brand info */}
+                <div className="flex justify-between items-start border-b border-slate-100 pb-5">
+                  <div>
+                    <h1 className="text-xl font-black text-slate-900 tracking-tight font-sans">Boletim Central Displan</h1>
+                    <p className="text-xs text-slate-500 font-sans mt-0.5">Torre de Controle de Diários de Bordo & PGR</p>
+                    <p className="text-[10px] text-slate-400 font-mono mt-1 font-semibold">EMISSÃO: {new Date().toLocaleDateString("pt-BR")} às {liveClock}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-xs font-bold text-slate-800 block uppercase bg-slate-100 px-3 py-1 rounded-md">Relatório Gerencial</span>
+                    <span className="text-[10px] text-slate-500 font-mono block mt-1">Registros Filtrados: {filteredTrips.length}</span>
+                  </div>
+                </div>
+
+                {/* Metrics Summary Grid */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/60">
+                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total de Viagens</p>
+                    <p className="text-2xl font-black text-slate-900 font-mono mt-1">{filteredTrips.length}</p>
+                  </div>
+                  <div className="bg-blue-50/50 p-4 rounded-xl border border-blue-100">
+                    <p className="text-[10px] font-bold text-blue-500 uppercase tracking-wider">Em Trânsito / Alerta</p>
+                    <p className="text-2xl font-black text-blue-900 font-mono mt-1">{activeCount}</p>
+                  </div>
+                  <div className="bg-amber-50/50 p-4 rounded-xl border border-amber-100">
+                    <p className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Parado no Cliente</p>
+                    <p className="text-2xl font-black text-amber-900 font-mono mt-1">{stoppedCount}</p>
+                  </div>
+                  <div className="bg-emerald-50/50 p-4 rounded-xl border border-emerald-100">
+                    <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Total KM Rodado</p>
+                    <p className="text-2xl font-black text-emerald-900 font-mono mt-1">{totalKmRodado.toLocaleString("pt-BR")} km</p>
+                  </div>
+                </div>
+
+                {/* Table list */}
+                <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 text-[10px] font-bold text-slate-500 uppercase border-b border-slate-200 font-mono">
+                        <th className="px-4 py-3">Manifesto</th>
+                        <th className="px-4 py-3">Data</th>
+                        <th className="px-4 py-3">Frota / Placa</th>
+                        <th className="px-4 py-3">Motorista</th>
+                        <th className="px-4 py-3 text-center">KM Inicial</th>
+                        <th className="px-4 py-3 text-center">KM Final</th>
+                        <th className="px-4 py-3 text-center">Km Rodado</th>
+                        <th className="px-4 py-3 text-center">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs">
+                      {filteredTrips.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-8 text-center text-slate-400 font-sans italic">
+                            Nenhuma viagem localizada para o período selecionado.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredTrips.map((t) => {
+                          const kmDiff = Number(t.finalKm) > Number(t.initialKm) ? Number(t.finalKm) - Number(t.initialKm) : 0;
+                          return (
+                            <tr key={t.id} className="hover:bg-slate-50/50 transition-colors">
+                              <td className="px-4 py-3 font-bold text-slate-900 font-mono">{t.id}</td>
+                              <td className="px-4 py-3 font-medium text-slate-600 font-mono">{t.date || "--"}</td>
+                              <td className="px-4 py-3">
+                                <span className="font-bold text-slate-800 font-mono block">{t.plate}</span>
+                                {t.fleetNumber && (
+                                  <span className="text-[10px] text-slate-400 font-mono block">Frota {t.fleetNumber}</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-semibold text-slate-700">{t.driverName}</td>
+                              <td className="px-4 py-3 text-center font-mono font-medium text-slate-600">{t.initialKm.toLocaleString("pt-BR")}</td>
+                              <td className="px-4 py-3 text-center font-mono font-medium text-slate-600">
+                                {Number(t.finalKm) > 0 ? Number(t.finalKm).toLocaleString("pt-BR") : "--"}
+                              </td>
+                              <td className="px-4 py-3 text-center font-mono font-bold text-emerald-700 bg-emerald-50/30">
+                                {kmDiff > 0 ? `${kmDiff.toLocaleString("pt-BR")} km` : "--"}
+                              </td>
+                              <td className="px-4 py-3 text-center">
+                                <span className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider ${
+                                  t.status === "Finalizada" ? "bg-blue-100 text-blue-800" :
+                                  t.status === "Em Trânsito" ? "bg-emerald-100 text-emerald-800" :
+                                  (t.status === "Parado" || t.status === "Chegada no Cliente" || t.status === "CHEGADA NO CLIENTE") ? "bg-amber-100 text-amber-800" :
+                                  "bg-red-100 text-red-800"
+                                }`}>
+                                  {t.status}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Audit and sign-offs for official corporate print */}
+                <div className="grid grid-cols-2 gap-8 pt-8 border-t border-slate-100 text-[10px] text-slate-400 font-sans">
+                  <div className="text-center border-t border-dashed border-slate-200 pt-3">
+                    <p className="font-bold text-slate-600 uppercase">Assinatura do Operador de PGR / Logística</p>
+                    <p className="mt-1">Boletim Central Displan</p>
+                  </div>
+                  <div className="text-center border-t border-dashed border-slate-200 pt-3">
+                    <p className="font-bold text-slate-600 uppercase">Visto da Supervisão de Transportes</p>
+                    <p className="mt-1">Torre de Controle PGR</p>
+                  </div>
+                </div>
+
+              </div>
+
+              {/* Footer Actions */}
+              <div className="bg-slate-50 px-6 py-4 flex items-center justify-end gap-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsReportModalOpen(false)}
+                  className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs px-4 py-2 rounded-lg transition-colors cursor-pointer"
+                >
+                  Fechar Painel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.print();
+                    triggerToast("Enviado para a fila de impressão do sistema...");
+                  }}
+                  className="bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs px-4 py-2 rounded-lg flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>Imprimir Relatório</span>
+                </button>
+              </div>
+
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL: Nova Viagem */}
       {isTripModalOpen && (

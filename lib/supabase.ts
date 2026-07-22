@@ -1,18 +1,32 @@
 import { createClient } from "@supabase/supabase-js";
 
-// Sanitize and extract base Supabase URL in case the user provided the REST API endpoint
-const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kkxchkwphcjgsmledcts.supabase.co/rest/v1/";
+// Sanitize and extract base Supabase URL if provided
+const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseUrl = rawUrl.replace(/\/rest\/v1\/?$/, "").trim();
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "sb_publishable_8QBzY5XUp9ZjBSrHPqlqZw_Cen-a-rq";
+const supabaseKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "").trim();
 
-export const supabase = createClient(supabaseUrl, supabaseKey);
+export const supabase = (supabaseUrl && supabaseKey) ? createClient(supabaseUrl, supabaseKey) : null;
 
 export function getSupabaseClient(url?: string, key?: string) {
-  const inputUrl = url || (typeof window !== "undefined" ? localStorage.getItem("displan_supabase_url") : null) || process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kkxchkwphcjgsmledcts.supabase.co/rest/v1/";
+  const inputUrl = (
+    url ||
+    (typeof window !== "undefined" ? localStorage.getItem("displan_supabase_url") : null) ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    ""
+  ).trim();
   const finalUrl = inputUrl.replace(/\/rest\/v1\/?$/, "").trim();
-  
-  const finalKey = (key || (typeof window !== "undefined" ? localStorage.getItem("displan_supabase_key") : null) || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "sb_publishable_8QBzY5XUp9ZjBSrHPqlqZw_Cen-a-rq").trim();
-  
+
+  const finalKey = (
+    key ||
+    (typeof window !== "undefined" ? localStorage.getItem("displan_supabase_key") : null) ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
+
+  if (!finalUrl || !finalKey || !finalUrl.startsWith("http")) {
+    return null;
+  }
+
   return createClient(finalUrl, finalKey);
 }
 
