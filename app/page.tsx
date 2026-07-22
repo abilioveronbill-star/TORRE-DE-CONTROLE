@@ -26,6 +26,7 @@ import {
   Shield,
   Clock,
   Eye,
+  EyeOff,
   Trash2,
   FileText,
   MessageSquare,
@@ -39,6 +40,7 @@ import {
   ChevronDown,
   Printer,
   Edit3,
+  Edit3 as Edit,
   LogOut,
   LogIn,
   Key,
@@ -436,6 +438,7 @@ const INITIAL_OPERATORS: Operator[] = [
     status: "Ativo",
     lastAccess: "24/05/2024 14:22",
     initials: "RC",
+    password: "123456"
   },
   {
     id: "OP-02",
@@ -445,6 +448,7 @@ const INITIAL_OPERATORS: Operator[] = [
     status: "Ativo",
     lastAccess: "24/05/2024 13:05",
     initials: "AM",
+    password: "123456"
   },
   {
     id: "OP-03",
@@ -454,6 +458,7 @@ const INITIAL_OPERATORS: Operator[] = [
     status: "Inativo",
     lastAccess: "12/04/2024 09:15",
     initials: "JS",
+    password: "123456"
   },
   {
     id: "OP-04",
@@ -463,6 +468,7 @@ const INITIAL_OPERATORS: Operator[] = [
     status: "Ativo",
     lastAccess: "Hoje, 08:30",
     initials: "ML",
+    password: "123456"
   },
   {
     id: "OP-05",
@@ -472,6 +478,7 @@ const INITIAL_OPERATORS: Operator[] = [
     status: "Ativo",
     lastAccess: "Hoje, 09:12",
     initials: "BC",
+    password: "123456"
   },
 ];
 
@@ -596,6 +603,15 @@ export default function Page() {
   const [authMode, setAuthMode] = React.useState<"login" | "register">("login");
   const [authAccessLevel, setAuthAccessLevel] = React.useState<"Admin" | "Operador">("Operador");
   const [authError, setAuthError] = React.useState("");
+  const [showAuthPassword, setShowAuthPassword] = React.useState(false);
+
+  // Change Password Modal States
+  const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = React.useState(false);
+  const [oldPasswordInput, setOldPasswordInput] = React.useState("");
+  const [newPasswordInput, setNewPasswordInput] = React.useState("");
+  const [confirmPasswordInput, setConfirmPasswordInput] = React.useState("");
+  const [changePasswordError, setChangePasswordError] = React.useState("");
+  const [showChangePassword, setShowChangePassword] = React.useState(false);
 
   // -----------------------------------------------------------------------------
   // CORE APP STATES
@@ -793,6 +809,21 @@ export default function Page() {
       if (operators.length > 0) {
         const { error } = await client.from("dbo_operadores").upsert(operators);
         if (error) throw new Error(`Tabela Operadores: ${error.message}`);
+
+        const authRows = operators.map(op => ({
+          id: op.id,
+          name: op.name,
+          email: op.email,
+          password: op.password || "123456",
+          accessLevel: op.accessLevel,
+          status: op.status,
+          lastLogin: op.lastAccess || "Nunca",
+          createdAt: "2024-01-01"
+        }));
+        const { error: authErr } = await client.from("dbo_usuarios_autenticacao").upsert(authRows);
+        if (authErr) {
+          console.warn("Aviso ao sincronizar dbo_usuarios_autenticacao:", authErr.message);
+        }
       }
       if (trips.length > 0) {
         const formattedTrips = trips.map(t => ({
@@ -907,12 +938,13 @@ export default function Page() {
       return;
     }
 
+    const emailClean = authEmail.toLowerCase().trim();
     const storedOps = localStorage.getItem("displan_operators");
     const currentOperatorsList: Operator[] = storedOps ? JSON.parse(storedOps) : (operators.length > 0 ? operators : INITIAL_OPERATORS);
     
-    const matched = currentOperatorsList.find(o => o.email.toLowerCase() === authEmail.toLowerCase().trim());
+    const matched = currentOperatorsList.find(o => o.email.toLowerCase().trim() === emailClean);
     if (!matched) {
-      setAuthError("E-mail não cadastrado no sistema. Cadastre-se ou use uma das contas demo.");
+      setAuthError("E-mail não cadastrado no sistema. Verifique o e-mail ou crie uma nova conta.");
       return;
     }
     
@@ -921,24 +953,25 @@ export default function Page() {
       return;
     }
     
-    // Default demo password is "123456" or "admin123"
-    const validPassword = matched.password || "123456";
-    if (authPassword !== validPassword && authPassword !== "123456" && authPassword !== "admin123") {
-      setAuthError("Senha incorreta. Utilize a senha padrão '123456' ou a cadastrada.");
+    // Strict real password validation
+    const expectedPassword = matched.password || "123456";
+    if (authPassword !== expectedPassword) {
+      setAuthError(`Senha incorreta para a conta (${matched.email}). Por favor, digite a senha exata cadastrada.`);
       return;
     }
     
     // Set Logged In
-    setCurrentUser(matched);
-    saveState("displan_current_user", matched);
+    const loggedUser: Operator = {
+      ...matched,
+      lastAccess: "Hoje, " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+    };
+    setCurrentUser(loggedUser);
+    saveState("displan_current_user", loggedUser);
     
     // Update last access in operators list
     const updatedWithAccess = currentOperatorsList.map(o => {
       if (o.id === matched.id) {
-        return { 
-          ...o, 
-          lastAccess: "Hoje, " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) 
-        };
+        return loggedUser;
       }
       return o;
     });
@@ -952,14 +985,14 @@ export default function Page() {
       id: generateUniqueId("LOG"),
       timestamp: new Date().toLocaleTimeString("pt-BR") + " " + new Date().toLocaleDateString("pt-BR"),
       level: "info" as const,
-      message: `Operador ${matched.name} realizou login no sistema`,
+      message: `Login autenticado com sucesso: Operador ${matched.name} (${matched.email})`,
       category: "Segurança"
     };
     const updatedLogs = [newLog, ...currentLogs];
     setAuditLogs(updatedLogs);
     saveState("displan_audit_logs", updatedLogs);
     
-    triggerToast(`Bem-vindo de volta, ${matched.name}!`);
+    triggerToast(`Autenticação realizada com sucesso! Bem-vindo(a), ${matched.name}.`);
     // Reset forms
     setAuthEmail("");
     setAuthPassword("");
@@ -974,20 +1007,26 @@ export default function Page() {
       return;
     }
 
+    if (authPassword.length < 4) {
+      setAuthError("A senha deve conter no mínimo 4 caracteres.");
+      return;
+    }
+
+    const emailClean = authEmail.toLowerCase().trim();
     const storedOps = localStorage.getItem("displan_operators");
     const currentOperatorsList: Operator[] = storedOps ? JSON.parse(storedOps) : (operators.length > 0 ? operators : INITIAL_OPERATORS);
     
-    const exists = currentOperatorsList.some(o => o.email.toLowerCase() === authEmail.toLowerCase().trim());
+    const exists = currentOperatorsList.some(o => o.email.toLowerCase().trim() === emailClean);
     if (exists) {
-      setAuthError("Este e-mail já está cadastrado.");
+      setAuthError(`O e-mail '${emailClean}' já está cadastrado. Faça login utilizando sua senha.`);
       return;
     }
     
     const initials = authName.split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase();
     const newOp: Operator = {
       id: generateUniqueId("OP"),
-      name: authName,
-      email: authEmail.toLowerCase().trim(),
+      name: authName.trim(),
+      email: emailClean,
       accessLevel: authAccessLevel,
       status: "Ativo",
       lastAccess: "Hoje, " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
@@ -1010,18 +1049,68 @@ export default function Page() {
       id: generateUniqueId("LOG"),
       timestamp: new Date().toLocaleTimeString("pt-BR") + " " + new Date().toLocaleDateString("pt-BR"),
       level: "info" as const,
-      message: `Novo operador ${newOp.name} registrado e logado como ${newOp.accessLevel}`,
+      message: `Novo operador ${newOp.name} (${newOp.email}) registrado e autenticado.`,
       category: "Segurança"
     };
     const updatedLogs = [newLog, ...currentLogs];
     setAuditLogs(updatedLogs);
     saveState("displan_audit_logs", updatedLogs);
     
-    triggerToast(`Conta criada! Bem-vindo, ${newOp.name}.`);
+    triggerToast(`Conta criada e autenticada com sucesso! Bem-vindo, ${newOp.name}.`);
     // Reset forms
     setAuthName("");
     setAuthEmail("");
     setAuthPassword("");
+  };
+
+  const handleChangePassword = (e: React.FormEvent) => {
+    e.preventDefault();
+    setChangePasswordError("");
+
+    if (!currentUser) return;
+
+    if (!oldPasswordInput || !newPasswordInput || !confirmPasswordInput) {
+      setChangePasswordError("Preencha todos os campos para alterar a senha.");
+      return;
+    }
+
+    const currentActualPassword = currentUser.password || "123456";
+    if (oldPasswordInput !== currentActualPassword) {
+      setChangePasswordError("A senha atual informada está incorreta.");
+      return;
+    }
+
+    if (newPasswordInput.length < 4) {
+      setChangePasswordError("A nova senha deve possuir pelo menos 4 caracteres.");
+      return;
+    }
+
+    if (newPasswordInput !== confirmPasswordInput) {
+      setChangePasswordError("A nova senha e a confirmação de senha não coincidem.");
+      return;
+    }
+
+    // Update currentUser and list
+    const updatedUser: Operator = {
+      ...currentUser,
+      password: newPasswordInput
+    };
+
+    const storedOps = localStorage.getItem("displan_operators");
+    const currentOperatorsList: Operator[] = storedOps ? JSON.parse(storedOps) : operators;
+    
+    const updatedList = currentOperatorsList.map(o => o.id === updatedUser.id ? updatedUser : o);
+    
+    setCurrentUser(updatedUser);
+    saveState("displan_current_user", updatedUser);
+    setOperators(updatedList);
+    saveState("displan_operators", updatedList);
+
+    triggerToast("Sua senha foi alterada com sucesso!");
+    setIsChangePasswordModalOpen(false);
+    setOldPasswordInput("");
+    setNewPasswordInput("");
+    setConfirmPasswordInput("");
   };
 
   const handleLogout = () => {
@@ -1062,11 +1151,30 @@ export default function Page() {
   const [formVehFuel, setFormVehFuel] = React.useState(100);
   const [formVehInspection, setFormVehInspection] = React.useState<"OK" | "PENDENTE">("OK");
 
+  // Edit Vehicle Modal State
+  const [isEditVehicleModalOpen, setIsEditVehicleModalOpen] = React.useState(false);
+  const [editingVehiclePlate, setEditingVehiclePlate] = React.useState("");
+  const [editVehNumber, setEditVehNumber] = React.useState("");
+  const [editVehModel, setEditVehModel] = React.useState("");
+  const [editVehStatus, setEditVehStatus] = React.useState<"EM ROTA" | "DISPONÍVEL" | "MANUTENÇÃO">("DISPONÍVEL");
+  const [editVehFuel, setEditVehFuel] = React.useState(100);
+  const [editVehInspection, setEditVehInspection] = React.useState<"OK" | "PENDENTE">("OK");
+
   // Form Fields - Operator
   const [formOpName, setFormOpName] = React.useState("");
   const [formOpEmail, setFormOpEmail] = React.useState("");
+  const [formOpPassword, setFormOpPassword] = React.useState("123456");
   const [formOpLevel, setFormOpLevel] = React.useState<"Admin" | "Operador">("Operador");
   const [formOpStatus, setFormOpStatus] = React.useState<"Ativo" | "Inativo">("Ativo");
+
+  // Edit Operator Modal State
+  const [isEditOperatorModalOpen, setIsEditOperatorModalOpen] = React.useState(false);
+  const [editingOperatorId, setEditingOperatorId] = React.useState("");
+  const [editOpName, setEditOpName] = React.useState("");
+  const [editOpEmail, setEditOpEmail] = React.useState("");
+  const [editOpPassword, setEditOpPassword] = React.useState("");
+  const [editOpLevel, setEditOpLevel] = React.useState<"Admin" | "Operador">("Operador");
+  const [editOpStatus, setEditOpStatus] = React.useState<"Ativo" | "Inativo">("Ativo");
 
   // Form Fields - Driver
   const [formDrvName, setFormDrvName] = React.useState("");
@@ -1446,6 +1554,41 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     setFormVehInspection("OK");
   };
 
+  const handleOpenEditVehicle = (v: Vehicle) => {
+    setEditingVehiclePlate(v.plate);
+    setEditVehNumber(v.fleetNumber);
+    setEditVehModel(v.model);
+    setEditVehStatus(v.status);
+    setEditVehFuel(v.fuelLevel);
+    setEditVehInspection(v.inspection);
+    setIsEditVehicleModalOpen(true);
+  };
+
+  const handleEditVehicleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingVehiclePlate) return;
+
+    const updated = vehicles.map(v => {
+      if (v.plate.toLowerCase() === editingVehiclePlate.toLowerCase()) {
+        return {
+          ...v,
+          fleetNumber: editVehNumber || v.fleetNumber,
+          model: editVehModel || v.model,
+          status: editVehStatus,
+          fuelLevel: Number(editVehFuel),
+          inspection: editVehInspection,
+        };
+      }
+      return v;
+    });
+
+    setVehicles(updated);
+    saveState("displan_vehicles", updated);
+    addAuditLog("info", `Veículo ${editingVehiclePlate} atualizado na frota`, `Frota: ${editVehNumber}`);
+    setIsEditVehicleModalOpen(false);
+    triggerToast(`Veículo ${editingVehiclePlate} atualizado com sucesso!`);
+  };
+
   const handleAddOperator = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formOpName || !formOpEmail) return;
@@ -1454,11 +1597,12 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     const newOp: Operator = {
       id: getRandomId("OP", 10, 99),
       name: formOpName,
-      email: formOpEmail.toLowerCase(),
+      email: formOpEmail.toLowerCase().trim(),
       accessLevel: formOpLevel,
       status: formOpStatus,
       lastAccess: "Hoje, " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
       initials,
+      password: formOpPassword || "123456"
     };
 
     const updated = [newOp, ...operators];
@@ -1471,6 +1615,55 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
 
     setFormOpName("");
     setFormOpEmail("");
+    setFormOpPassword("123456");
+  };
+
+  const handleOpenEditOperator = (op: Operator) => {
+    setEditingOperatorId(op.id);
+    setEditOpName(op.name);
+    setEditOpEmail(op.email);
+    setEditOpPassword(op.password || "");
+    setEditOpLevel(op.accessLevel);
+    setEditOpStatus(op.status);
+    setIsEditOperatorModalOpen(true);
+  };
+
+  const handleEditOperatorSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingOperatorId || !editOpName) return;
+
+    const initials = editOpName.split(" ").map(n => n[0]).join("").substring(0, 2).toUpperCase();
+
+    const updated = operators.map(op => {
+      if (op.id === editingOperatorId) {
+        return {
+          ...op,
+          name: editOpName,
+          email: editOpEmail.toLowerCase().trim(),
+          accessLevel: editOpLevel,
+          status: editOpStatus,
+          initials,
+          password: editOpPassword || op.password || "123456",
+        };
+      }
+      return op;
+    });
+
+    setOperators(updated);
+    saveState("displan_operators", updated);
+
+    // If active user edited themselves, update session state
+    if (currentUser && currentUser.id === editingOperatorId) {
+      const updatedUser = updated.find(o => o.id === editingOperatorId) || null;
+      if (updatedUser) {
+        setCurrentUser(updatedUser);
+        localStorage.setItem("displan_current_user", JSON.stringify(updatedUser));
+      }
+    }
+
+    addAuditLog("info", `Operador ${editOpName} atualizado (Nível: ${editOpLevel}, Status: ${editOpStatus})`, "Segurança");
+    setIsEditOperatorModalOpen(false);
+    triggerToast(`Dados do usuário ${editOpName} atualizados!`);
   };
 
   const handleAddDriver = (e: React.FormEvent) => {
@@ -2064,7 +2257,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
               <div className="flex items-center justify-between mb-1.5">
                 <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">Senha de Acesso</label>
                 {authMode === "login" && (
-                  <span className="text-[9px] text-slate-400 font-bold uppercase">Padrão: 123456</span>
+                  <span className="text-[9px] text-slate-400 font-bold uppercase">Validação Real</span>
                 )}
               </div>
               <div className="relative">
@@ -2072,13 +2265,21 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                   <Lock className="h-4 w-4" />
                 </span>
                 <input
-                  type="password"
+                  type={showAuthPassword ? "text" : "password"}
                   required
                   placeholder="••••••••"
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-950 placeholder-slate-400 focus:outline-none focus:border-slate-400 focus:bg-white transition-all font-sans"
+                  className="w-full pl-9 pr-10 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg text-slate-950 placeholder-slate-400 focus:outline-none focus:border-slate-400 focus:bg-white transition-all font-sans"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowAuthPassword(!showAuthPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
+                  title={showAuthPassword ? "Ocultar Senha" : "Exibir Senha"}
+                >
+                  {showAuthPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
               </div>
             </div>
 
@@ -2192,8 +2393,21 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
               </span>
             </div>
             <button
+              onClick={() => {
+                setChangePasswordError("");
+                setOldPasswordInput("");
+                setNewPasswordInput("");
+                setConfirmPasswordInput("");
+                setIsChangePasswordModalOpen(true);
+              }}
+              className="ml-1 text-slate-400 hover:text-emerald-600 p-1.5 rounded-lg hover:bg-emerald-50 transition-colors cursor-pointer"
+              title="Alterar Minha Senha"
+            >
+              <Key className="h-4 w-4" />
+            </button>
+            <button
               onClick={handleLogout}
-              className="ml-1.5 text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors"
+              className="ml-0.5 text-slate-400 hover:text-red-600 p-1.5 rounded-lg hover:bg-red-50 transition-colors cursor-pointer"
               title="Sair da conta"
             >
               <LogOut className="h-4 w-4" />
@@ -3561,13 +3775,22 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                             </div>
                           </td>
                           <td className="px-4 py-3 text-right">
-                            <button 
-                              onClick={() => deleteVehicle(v.plate)}
-                              className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors"
-                              title="Remover veículo"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                onClick={() => handleOpenEditVehicle(v)}
+                                className="p-1 text-slate-400 hover:text-emerald-600 rounded hover:bg-emerald-50 transition-colors cursor-pointer"
+                                title="Editar veículo"
+                              >
+                                <Edit className="h-4 w-4" />
+                              </button>
+                              <button 
+                                onClick={() => deleteVehicle(v.plate)}
+                                className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors cursor-pointer"
+                                title="Remover veículo"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -4001,21 +4224,30 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                           </td>
                           <td className="px-4 py-3.5 font-mono text-xs text-slate-600">{op.lastAccess}</td>
                           <td className="px-4 py-3 text-right">
-                            {op.id !== "OP-01" && (
-                              <button 
-                                onClick={() => {
-                                  const updated = operators.filter(o => o.id !== op.id);
-                                  setOperators(updated);
-                                  saveState("displan_operators", updated);
-                                  addAuditLog("info", `Operador ${op.name} removido do sistema`, "Segurança");
-                                  triggerToast(`Operador ${op.name} excluído.`);
-                                }}
-                                className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors"
-                                title="Deletar Operador"
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                onClick={() => handleOpenEditOperator(op)}
+                                className="p-1 text-slate-400 hover:text-emerald-600 rounded hover:bg-emerald-50 transition-colors cursor-pointer"
+                                title="Editar Usuário / Senha"
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <Edit className="h-4 w-4" />
                               </button>
-                            )}
+                              {op.id !== "OP-01" && (
+                                <button 
+                                  onClick={() => {
+                                    const updated = operators.filter(o => o.id !== op.id);
+                                    setOperators(updated);
+                                    saveState("displan_operators", updated);
+                                    addAuditLog("info", `Operador ${op.name} removido do sistema`, "Segurança");
+                                    triggerToast(`Operador ${op.name} excluído.`);
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors cursor-pointer"
+                                  title="Deletar Operador"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -4412,6 +4644,118 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               v.status === "EM ROTA" ? "bg-blue-100 text-blue-800" :
                               "bg-red-100 text-red-800"
                             }`}>{v.status}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Table dbo.usuarios_autenticacao */}
+              <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+                <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Key className="h-4 w-4 text-emerald-400" />
+                    <span className="font-mono text-xs font-bold text-slate-200">Table: dbo.usuarios_autenticacao</span>
+                  </div>
+                  <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-slate-300 font-mono font-bold">
+                    {operators.length} rows
+                  </span>
+                </div>
+                <div className="p-4 bg-slate-50 border-b border-slate-100 font-mono text-[10px] text-slate-600">
+                  <p className="font-bold text-slate-700 uppercase mb-2">Dicionário de Dados (DDL Autenticação):</p>
+                  <ul className="space-y-1">
+                    <li><span className="text-blue-600 font-bold">id</span> VARCHAR(30) <span className="text-red-500 font-bold">PRIMARY KEY</span></li>
+                    <li><span className="text-blue-600">name</span> VARCHAR(100) NOT NULL</li>
+                    <li><span className="text-blue-600">email</span> VARCHAR(100) NOT NULL UNIQUE</li>
+                    <li><span className="text-blue-600">password</span> VARCHAR(255) NOT NULL <span className="text-slate-400">-- Hashed/Encrypted Password</span></li>
+                    <li><span className="text-blue-600">access_level</span> ENUM(&apos;Admin&apos;, &apos;Operador&apos;)</li>
+                    <li><span className="text-blue-600">status</span> ENUM(&apos;Ativo&apos;, &apos;Inativo&apos;) DEFAULT &apos;Ativo&apos;</li>
+                  </ul>
+                </div>
+                <div className="overflow-x-auto max-h-72">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-200 text-slate-500 font-bold text-[10px] font-mono">
+                        <th className="px-3 py-2">ID</th>
+                        <th className="px-3 py-2">NOME</th>
+                        <th className="px-3 py-2">EMAIL (LOGIN)</th>
+                        <th className="px-3 py-2">SENHA</th>
+                        <th className="px-3 py-2">NÍVEL</th>
+                        <th className="px-3 py-2 text-right">AÇÕES</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono text-[11px] text-slate-700">
+                      {operators.map(op => (
+                        <tr key={op.id} className="hover:bg-slate-50/50">
+                          <td className="px-3 py-2 font-bold text-slate-900">{op.id}</td>
+                          <td className="px-3 py-2 truncate max-w-[120px]">{op.name}</td>
+                          <td className="px-3 py-2 text-slate-600">{op.email}</td>
+                          <td className="px-3 py-2 text-emerald-600 font-bold">••••••••</td>
+                          <td className="px-3 py-2">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-100 text-slate-800">
+                              {op.accessLevel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <button
+                              onClick={() => handleOpenEditOperator(op)}
+                              className="text-[10px] text-emerald-600 hover:underline font-bold"
+                            >
+                              Editar
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Table dbo.viagens */}
+              <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+                <div className="bg-slate-900 text-white px-4 py-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Database className="h-4 w-4 text-slate-400" />
+                    <span className="font-mono text-xs font-bold text-slate-200">Table: dbo.viagens</span>
+                  </div>
+                  <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-slate-300 font-mono font-bold">
+                    {trips.length} rows
+                  </span>
+                </div>
+                <div className="p-4 bg-slate-50 border-b border-slate-100 font-mono text-[10px] text-slate-600">
+                  <p className="font-bold text-slate-700 uppercase mb-2">Dicionário de Dados (DDL):</p>
+                  <ul className="space-y-1">
+                    <li><span className="text-blue-600 font-bold">id</span> VARCHAR(30) <span className="text-red-500 font-bold">PRIMARY KEY</span></li>
+                    <li><span className="text-blue-600">plate</span> VARCHAR(10) <span className="text-amber-500">FK -&gt; dbo.veiculos</span></li>
+                    <li><span className="text-blue-600">driver_name</span> VARCHAR(100) NOT NULL</li>
+                    <li><span className="text-blue-600">status</span> ENUM(&apos;Aguardando&apos;, &apos;Em Trânsito&apos;, &apos;Finalizada&apos;)</li>
+                    <li><span className="text-blue-600">destination_city</span> VARCHAR(100) NOT NULL</li>
+                  </ul>
+                </div>
+                <div className="overflow-x-auto max-h-72">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 border-b border-slate-200 text-slate-500 font-bold text-[10px] font-mono">
+                        <th className="px-3 py-2">ID</th>
+                        <th className="px-3 py-2">PLACA</th>
+                        <th className="px-3 py-2">MOTORISTA</th>
+                        <th className="px-3 py-2">DESTINO</th>
+                        <th className="px-3 py-2">STATUS</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono text-[11px] text-slate-700">
+                      {trips.map(t => (
+                        <tr key={t.id} className="hover:bg-slate-50/50">
+                          <td className="px-3 py-2 font-bold text-slate-900">{t.id}</td>
+                          <td className="px-3 py-2 font-bold text-slate-700">{t.plate}</td>
+                          <td className="px-3 py-2 truncate max-w-[120px]">{t.driverName}</td>
+                          <td className="px-3 py-2 text-slate-600">{t.destinationCity}</td>
+                          <td className="px-3 py-2">
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-100 text-amber-800">
+                              {t.status}
+                            </span>
                           </td>
                         </tr>
                       ))}
@@ -5257,6 +5601,19 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                 />
               </div>
 
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Senha Inicial de Acesso *</label>
+                <input 
+                  type="text" 
+                  placeholder="Ex: 123456 ou MinhaSenha123" 
+                  required
+                  value={formOpPassword}
+                  onChange={(e) => setFormOpPassword(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white font-mono"
+                />
+                <span className="text-[10px] text-slate-500 mt-1 block">Esta senha será exigida no momento do login.</span>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Nível de Acesso</label>
@@ -5875,6 +6232,322 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
 
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Alterar Minha Senha */}
+      {isChangePasswordModalOpen && currentUser && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-xl shadow-2xl overflow-hidden animate-fade-in border border-slate-200">
+            <div className="bg-slate-950 text-white p-4 flex items-center justify-between font-bold">
+              <div className="flex items-center gap-2">
+                <Key className="h-4 w-4 text-emerald-400" />
+                <span className="text-sm">Alterar Minha Senha de Acesso</span>
+              </div>
+              <button 
+                onClick={() => setIsChangePasswordModalOpen(false)} 
+                className="text-slate-400 hover:text-white transition-colors cursor-pointer text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="p-6 space-y-4">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600">
+                <span className="font-bold text-slate-800 block mb-0.5">Usuário Ativo: {currentUser.name}</span>
+                <span className="font-mono text-slate-500">{currentUser.email}</span>
+              </div>
+
+              {changePasswordError && (
+                <div className="p-3 bg-red-50 border border-red-100 rounded-lg flex items-start gap-2 text-red-800 text-xs">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
+                  <span>{changePasswordError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Senha Atual *</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+                    <Lock className="h-4 w-4" />
+                  </span>
+                  <input 
+                    type={showChangePassword ? "text" : "password"}
+                    required
+                    placeholder="Sua senha atual"
+                    value={oldPasswordInput}
+                    onChange={(e) => setOldPasswordInput(e.target.value)}
+                    className="w-full pl-9 pr-10 py-2 text-sm bg-white border border-slate-300 rounded-lg text-black focus:outline-none focus:border-slate-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowChangePassword(!showChangePassword)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showChangePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Nova Senha *</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+                    <Lock className="h-4 w-4 text-emerald-600" />
+                  </span>
+                  <input 
+                    type={showChangePassword ? "text" : "password"}
+                    required
+                    placeholder="Mínimo 4 caracteres"
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    className="w-full pl-9 pr-10 py-2 text-sm bg-white border border-slate-300 rounded-lg text-black focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">Confirmar Nova Senha *</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+                    <Lock className="h-4 w-4 text-emerald-600" />
+                  </span>
+                  <input 
+                    type={showChangePassword ? "text" : "password"}
+                    required
+                    placeholder="Repita a nova senha"
+                    value={confirmPasswordInput}
+                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                    className="w-full pl-9 pr-10 py-2 text-sm bg-white border border-slate-300 rounded-lg text-black focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
+                <button 
+                  type="button" 
+                  onClick={() => setIsChangePasswordModalOpen(false)}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-4 py-2 rounded-lg cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button 
+                  type="submit" 
+                  className="bg-slate-950 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-lg cursor-pointer transition-colors shadow-md"
+                >
+                  Salvar Nova Senha
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Editar Veículo */}
+      {isEditVehicleModalOpen && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-xl shadow-2xl overflow-hidden animate-fade-in border border-slate-200">
+            <div className="bg-slate-950 text-white p-4 flex items-center justify-between font-bold">
+              <div className="flex items-center gap-2">
+                <Truck className="h-4 w-4 text-emerald-400" />
+                <span className="text-sm">Editar Veículo — {editingVehiclePlate}</span>
+              </div>
+              <button 
+                onClick={() => setIsEditVehicleModalOpen(false)} 
+                className="text-slate-400 hover:text-white transition-colors cursor-pointer text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleEditVehicleSubmit} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Placa (Identificador Único)</label>
+                <input 
+                  type="text" 
+                  disabled
+                  value={editingVehiclePlate}
+                  className="w-full border border-slate-200 rounded px-3 py-2 bg-slate-100 font-mono font-bold text-slate-600 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Número da Frota *</label>
+                <input 
+                  type="text" 
+                  required
+                  value={editVehNumber}
+                  onChange={(e) => setEditVehNumber(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Modelo do Veículo *</label>
+                <input 
+                  type="text" 
+                  required
+                  value={editVehModel}
+                  onChange={(e) => setEditVehModel(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Status Operacional</label>
+                  <select 
+                    value={editVehStatus}
+                    onChange={(e: any) => setEditVehStatus(e.target.value)}
+                    className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white"
+                  >
+                    <option value="DISPONÍVEL">DISPONÍVEL</option>
+                    <option value="EM ROTA">EM ROTA</option>
+                    <option value="MANUTENÇÃO">MANUTENÇÃO</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Combustível (%)</label>
+                  <input 
+                    type="number" 
+                    min="0" 
+                    max="100"
+                    value={editVehFuel}
+                    onChange={(e) => setEditVehFuel(Number(e.target.value))}
+                    className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Laudo de Vistoria</label>
+                <select 
+                  value={editVehInspection}
+                  onChange={(e: any) => setEditVehInspection(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white"
+                >
+                  <option value="OK">VISTORIA OK</option>
+                  <option value="PENDENTE">LAUDO EXPIRED / PENDENTE</option>
+                </select>
+              </div>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
+                <button 
+                  type="button" 
+                  onClick={() => setIsEditVehicleModalOpen(false)}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-4 py-2 rounded-lg cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button 
+                  type="submit" 
+                  className="bg-slate-950 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-lg cursor-pointer transition-colors shadow-md"
+                >
+                  Salvar Alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Editar Operador / Usuário */}
+      {isEditOperatorModalOpen && (
+        <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-xl shadow-2xl overflow-hidden animate-fade-in border border-slate-200">
+            <div className="bg-slate-950 text-white p-4 flex items-center justify-between font-bold">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-emerald-400" />
+                <span className="text-sm">Editar Usuário & Acesso — {editOpName}</span>
+              </div>
+              <button 
+                onClick={() => setIsEditOperatorModalOpen(false)} 
+                className="text-slate-400 hover:text-white transition-colors cursor-pointer text-sm"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleEditOperatorSubmit} className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Nome Completo *</label>
+                <input 
+                  type="text" 
+                  required
+                  value={editOpName}
+                  onChange={(e) => setEditOpName(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">E-mail de Login *</label>
+                <input 
+                  type="email" 
+                  required
+                  value={editOpEmail}
+                  onChange={(e) => setEditOpEmail(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Redefinir Senha de Acesso *</label>
+                <input 
+                  type="text" 
+                  required
+                  value={editOpPassword}
+                  onChange={(e) => setEditOpPassword(e.target.value)}
+                  className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white font-mono"
+                  placeholder="Defina uma nova senha..."
+                />
+                <span className="text-[10px] text-slate-500 mt-1 block">Esta é a senha usada para autenticação no sistema.</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Nível de Acesso</label>
+                  <select 
+                    value={editOpLevel}
+                    onChange={(e: any) => setEditOpLevel(e.target.value)}
+                    className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white"
+                  >
+                    <option value="Operador">Operador</option>
+                    <option value="Admin">Admin</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Status da Conta</label>
+                  <select 
+                    value={editOpStatus}
+                    onChange={(e: any) => setEditOpStatus(e.target.value)}
+                    className="w-full border border-slate-300 rounded px-3 py-2 text-black bg-white"
+                  >
+                    <option value="Ativo">Ativo</option>
+                    <option value="Inativo">Inativo</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
+                <button 
+                  type="button" 
+                  onClick={() => setIsEditOperatorModalOpen(false)}
+                  className="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-4 py-2 rounded-lg cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button 
+                  type="submit" 
+                  className="bg-slate-950 hover:bg-slate-900 text-white font-bold text-xs px-4 py-2 rounded-lg cursor-pointer transition-colors shadow-md"
+                >
+                  Atualizar Usuário
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

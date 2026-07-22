@@ -69,7 +69,19 @@ CREATE TABLE IF NOT EXISTS public.dbo_operadores (
   password TEXT
 );
 
--- 4. Tabela de Viagens (dbo_viagens)
+-- 4. Tabela de Autenticação de Usuários (dbo_usuarios_autenticacao)
+CREATE TABLE IF NOT EXISTS public.dbo_usuarios_autenticacao (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password TEXT NOT NULL,
+  "accessLevel" TEXT NOT NULL DEFAULT 'Operador',
+  status TEXT NOT NULL DEFAULT 'Ativo',
+  "lastLogin" TEXT,
+  "createdAt" TEXT NOT NULL
+);
+
+-- 5. Tabela de Viagens (dbo_viagens)
 CREATE TABLE IF NOT EXISTS public.dbo_viagens (
   id TEXT PRIMARY KEY,
   plate TEXT NOT NULL,
@@ -91,7 +103,7 @@ CREATE TABLE IF NOT EXISTS public.dbo_viagens (
   "fleetNumber" TEXT
 );
 
--- 5. Tabela de Logs de Auditoria (dbo_logs_auditoria)
+-- 6. Tabela de Logs de Auditoria (dbo_logs_auditoria)
 CREATE TABLE IF NOT EXISTS public.dbo_logs_auditoria (
   id TEXT PRIMARY KEY,
   type TEXT NOT NULL,
@@ -104,6 +116,7 @@ CREATE TABLE IF NOT EXISTS public.dbo_logs_auditoria (
 ALTER TABLE public.dbo_motoristas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dbo_veiculos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dbo_operadores ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.dbo_usuarios_autenticacao ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dbo_viagens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dbo_logs_auditoria ENABLE ROW LEVEL SECURITY;
 
@@ -116,6 +129,9 @@ CREATE POLICY "Acesso total aos veiculos" ON public.dbo_veiculos FOR ALL USING (
 
 DROP POLICY IF EXISTS "Acesso total aos operadores" ON public.dbo_operadores;
 CREATE POLICY "Acesso total aos operadores" ON public.dbo_operadores FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Acesso total aos usuarios_autenticacao" ON public.dbo_usuarios_autenticacao;
+CREATE POLICY "Acesso total aos usuarios_autenticacao" ON public.dbo_usuarios_autenticacao FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "Acesso total as viagens" ON public.dbo_viagens;
 CREATE POLICY "Acesso total as viagens" ON public.dbo_viagens FOR ALL USING (true) WITH CHECK (true);
