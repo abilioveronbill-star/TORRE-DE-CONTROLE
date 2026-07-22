@@ -654,79 +654,146 @@ export default function Page() {
   const [supabaseErrorMsg, setSupabaseErrorMsg] = React.useState<string | null>(null);
   const [autoSyncEnabled, setAutoSyncEnabled] = React.useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("displan_supabase_autosync") === "true";
+      const stored = localStorage.getItem("displan_supabase_autosync");
+      if (stored !== null) return stored === "true";
     }
-    return false;
+    return true;
   });
 
-
-  // Load from localstorage or seed on mount
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      const storedTrips = localStorage.getItem("displan_trips");
-      const storedVehicles = localStorage.getItem("displan_vehicles");
-      const storedOperators = localStorage.getItem("displan_operators");
-      const storedDrivers = localStorage.getItem("displan_drivers");
-      const storedLogs = localStorage.getItem("displan_audit_logs");
-      const storedUser = localStorage.getItem("displan_current_user");
-
-      // Defer state updates to avoid synchronous cascading renders during mount effect
-      const timer = setTimeout(() => {
-        setTrips(storedTrips ? JSON.parse(storedTrips) : INITIAL_TRIPS);
-        setVehicles(storedVehicles ? JSON.parse(storedVehicles) : INITIAL_VEHICLES);
-        setOperators(storedOperators ? JSON.parse(storedOperators) : INITIAL_OPERATORS);
-        setDrivers(storedDrivers ? JSON.parse(storedDrivers) : INITIAL_DRIVERS);
-        setAuditLogs(storedLogs ? JSON.parse(storedLogs) : INITIAL_AUDIT_LOGS);
-        if (storedUser) {
-          try {
-            setCurrentUser(JSON.parse(storedUser));
-          } catch (e) {
-            console.error("Erro ao carregar usuário logado:", e);
-          }
-        }
-        setIsMounted(true);
-      }, 0);
-
-      return () => clearTimeout(timer);
-    }
-  }, []);
-
-  // Save states helper
+  // Save states helper - persists to localStorage and automatically syncs to Supabase
   const saveState = (key: string, data: any) => {
     localStorage.setItem(key, JSON.stringify(data));
-    if (autoSyncEnabled) {
-      syncSingleTableToSupabase(key, data);
+    const client = getActiveClient();
+    if (client && autoSyncEnabled) {
+      syncSingleTableToSupabase(key, data, true);
     }
   };
 
   // -----------------------------------------------------------------------------
-  // SUPABASE INTEGRATION FUNCTIONS
+  // SUPABASE INTEGRATION FUNCTIONS & HELPERS
   // -----------------------------------------------------------------------------
   const getActiveClient = () => {
     return getSupabaseClient(supabaseUrlInput, supabaseKeyInput);
   };
 
-  const syncSingleTableToSupabase = async (key: string, data: any) => {
+  const deleteFromSupabase = async (table: string, idColumn: string, idValue: string) => {
     try {
       const client = getActiveClient();
       if (!client) return;
-      if (key === "displan_drivers") {
-        await client.from("dbo_motoristas").upsert(data);
-      } else if (key === "displan_vehicles") {
-        await client.from("dbo_veiculos").upsert(data);
-      } else if (key === "displan_operators") {
-        await client.from("dbo_operadores").upsert(data);
-      } else if (key === "displan_trips") {
-        const formattedTrips = data.map((t: any) => ({
-          ...t,
-          stops: t.stops ? t.stops : null
-        }));
-        await client.from("dbo_viagens").upsert(formattedTrips);
-      } else if (key === "displan_audit_logs") {
-        await client.from("dbo_logs_auditoria").upsert(data);
+      const { error } = await client.from(table).delete().eq(idColumn, idValue);
+      if (error) {
+        console.error(`Erro ao excluir do Supabase (${table}):`, error.message);
+        setSupabaseErrorMsg(`Erro ao deletar em ${table}: ${error.message}`);
       }
     } catch (e: any) {
-      console.warn(`Erro no auto-sync do Supabase para ${key}:`, e?.message || e);
+      console.error(`Exceção ao excluir do Supabase (${table}):`, e?.message || e);
+    }
+  };
+
+  const syncSingleTableToSupabase = async (key: string, data: any, silent = false) => {
+    try {
+      const client = getActiveClient();
+      if (!client) return;
+
+      if (key === "displan_drivers") {
+        const payload = data.map((d: any) => ({
+          id: d.id,
+          name: d.name,
+          rating: Number(d.rating || 5.0),
+          type: d.type || "FIXO",
+          cnh: d.cnh || "",
+          phone: d.phone || "",
+          "pgrStatus": d.pgrStatus || "ATIVO",
+          "vehicleModel": d.vehicleModel || d.vehicle_model || "",
+          photo: d.photo || "",
+          status: d.status || "Disponível"
+        }));
+        const { error } = await client.from("dbo_motoristas").upsert(payload);
+        if (error) throw error;
+      } else if (key === "displan_vehicles") {
+        const payload = data.map((v: any) => ({
+          plate: v.plate,
+          "fleetNumber": v.fleetNumber || "",
+          model: v.model || "",
+          status: v.status || "DISPONÍVEL",
+          "fuelLevel": Number(v.fuelLevel ?? 100),
+          inspection: v.inspection || "OK"
+        }));
+        const { error } = await client.from("dbo_veiculos").upsert(payload);
+        if (error) throw error;
+      } else if (key === "displan_operators") {
+        const payloadOp = data.map((op: any) => ({
+          id: op.id,
+          name: op.name,
+          email: op.email,
+          "accessLevel": op.accessLevel || "Operador",
+          status: op.status || "Ativo",
+          "lastAccess": op.lastAccess || "Nunca",
+          initials: op.initials || "OP",
+          password: op.password || "123456"
+        }));
+        const { error: err1 } = await client.from("dbo_operadores").upsert(payloadOp);
+        if (err1) throw err1;
+
+        const payloadAuth = data.map((op: any) => ({
+          id: op.id,
+          name: op.name,
+          email: op.email,
+          password: op.password || "123456",
+          "accessLevel": op.accessLevel || "Operador",
+          status: op.status || "Ativo",
+          "lastLogin": op.lastAccess || "Nunca",
+          "createdAt": "2024-01-01"
+        }));
+        const { error: err2 } = await client.from("dbo_usuarios_autenticacao").upsert(payloadAuth);
+        if (err2) {
+          console.warn("Aviso dbo_usuarios_autenticacao:", err2.message);
+        }
+      } else if (key === "displan_trips") {
+        const payloadTrips = data.map((t: any) => ({
+          id: t.id,
+          plate: t.plate,
+          "driverName": t.driverName,
+          "assistantName": t.assistantName || "",
+          status: t.status,
+          macro: t.macro || "São Paulo - SP",
+          "originCity": t.originCity || "São Paulo, SP",
+          "destinationCity": t.destinationCity || "",
+          "destinationName": t.destinationName || "",
+          observations: t.observations || "",
+          "departureTime": t.departureTime || "08:00",
+          "initialKm": Number(t.initialKm || 0),
+          "finalKm": String(t.finalKm || ""),
+          efficiency: Number(t.efficiency || 95),
+          signalization: t.signalization || "100% OK",
+          stops: Array.isArray(t.stops) ? t.stops : [],
+          date: t.date || "",
+          "fleetNumber": t.fleetNumber || ""
+        }));
+        const { error } = await client.from("dbo_viagens").upsert(payloadTrips);
+        if (error) throw error;
+      } else if (key === "displan_audit_logs") {
+        const payloadLogs = data.map((l: any) => ({
+          id: l.id,
+          type: l.type,
+          message: l.message,
+          metadata: l.metadata || "",
+          timestamp: l.timestamp || new Date().toISOString()
+        }));
+        const { error } = await client.from("dbo_logs_auditoria").upsert(payloadLogs);
+        if (error) throw error;
+      }
+
+      setSupabaseStatus("connected");
+      setSupabaseErrorMsg(null);
+    } catch (e: any) {
+      console.error(`Erro ao sincronizar ${key} com o Supabase:`, e?.message || e);
+      setSupabaseStatus("error");
+      const errDetail = e?.message || e?.details || String(e);
+      setSupabaseErrorMsg(`Erro ao salvar no Supabase (${key}): ${errDetail}`);
+      if (!silent) {
+        triggerToast(`⚠️ Erro no Supabase (${key}): ${errDetail}`);
+      }
     }
   };
 
@@ -738,7 +805,7 @@ export default function Page() {
       const client = getActiveClient();
       if (!client) {
         setSupabaseStatus("disconnected");
-        const msg = "Configuração do Supabase ausente ou pendente. Informe a URL e Chave nas configurações.";
+        const msg = "Configuração do Supabase ausente. Preencha URL e Chave nas configurações.";
         setSupabaseErrorMsg(msg);
         if (!silent) {
           triggerToast(msg);
@@ -749,7 +816,6 @@ export default function Page() {
       const { error } = await client.from("dbo_motoristas").select("id").limit(1);
       
       if (error) {
-        // If the table is missing, but credentials are OK
         if (
           error.code === "42P01" || 
           error.code === "PGRST205" || 
@@ -759,7 +825,7 @@ export default function Page() {
         ) {
           setSupabaseStatus("connected");
           if (!silent) {
-            triggerToast("Conectado ao Supabase! Porém, as tabelas não foram criadas ainda. Execute o script SQL abaixo.");
+            triggerToast("Conectado ao Supabase! Execute o Script SQL para criar as tabelas se necessário.");
           }
           return { success: true, warning: "TABELAS_FALTANDO" };
         }
@@ -798,45 +864,12 @@ export default function Page() {
       if (!client) {
         throw new Error("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
       }
-      if (drivers.length > 0) {
-        const { error } = await client.from("dbo_motoristas").upsert(drivers);
-        if (error) throw new Error(`Tabela Motoristas: ${error.message}`);
-      }
-      if (vehicles.length > 0) {
-        const { error } = await client.from("dbo_veiculos").upsert(vehicles);
-        if (error) throw new Error(`Tabela Veículos: ${error.message}`);
-      }
-      if (operators.length > 0) {
-        const { error } = await client.from("dbo_operadores").upsert(operators);
-        if (error) throw new Error(`Tabela Operadores: ${error.message}`);
 
-        const authRows = operators.map(op => ({
-          id: op.id,
-          name: op.name,
-          email: op.email,
-          password: op.password || "123456",
-          accessLevel: op.accessLevel,
-          status: op.status,
-          lastLogin: op.lastAccess || "Nunca",
-          createdAt: "2024-01-01"
-        }));
-        const { error: authErr } = await client.from("dbo_usuarios_autenticacao").upsert(authRows);
-        if (authErr) {
-          console.warn("Aviso ao sincronizar dbo_usuarios_autenticacao:", authErr.message);
-        }
-      }
-      if (trips.length > 0) {
-        const formattedTrips = trips.map(t => ({
-          ...t,
-          stops: t.stops ? t.stops : null
-        }));
-        const { error } = await client.from("dbo_viagens").upsert(formattedTrips);
-        if (error) throw new Error(`Tabela Viagens: ${error.message}`);
-      }
-      if (auditLogs.length > 0) {
-        const { error } = await client.from("dbo_logs_auditoria").upsert(auditLogs);
-        if (error) throw new Error(`Tabela Auditoria: ${error.message}`);
-      }
+      await syncSingleTableToSupabase("displan_drivers", drivers, true);
+      await syncSingleTableToSupabase("displan_vehicles", vehicles, true);
+      await syncSingleTableToSupabase("displan_operators", operators, true);
+      await syncSingleTableToSupabase("displan_trips", trips, true);
+      await syncSingleTableToSupabase("displan_audit_logs", auditLogs, true);
       
       setSupabaseStatus("connected");
       triggerToast("Todos os dados foram enviados ao Supabase com sucesso!");
@@ -851,80 +884,191 @@ export default function Page() {
     }
   };
 
-  const importFromSupabase = async () => {
+  const importFromSupabase = async (silent = false) => {
     if (isSupabaseSyncing) return;
     setIsSupabaseSyncing(true);
     setSupabaseErrorMsg(null);
-    addAuditLog("info", "Importação completa de dados iniciada", "Supabase Sync");
+    if (!silent) {
+      addAuditLog("info", "Importação de dados do Supabase iniciada", "Supabase Sync");
+    }
     
     try {
       const client = getActiveClient();
       if (!client) {
-        throw new Error("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
+        if (!silent) {
+          throw new Error("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
+        }
+        return;
       }
+
       const { data: remoteDrivers, error: drvErr } = await client.from("dbo_motoristas").select("*");
-      if (drvErr) throw new Error(`Tabela Motoristas: ${drvErr.message}`);
+      if (drvErr && drvErr.code !== "42P01" && drvErr.code !== "PGRST205") {
+        throw new Error(`Tabela Motoristas: ${drvErr.message}`);
+      }
       
       const { data: remoteVehicles, error: vehErr } = await client.from("dbo_veiculos").select("*");
-      if (vehErr) throw new Error(`Tabela Veículos: ${vehErr.message}`);
+      if (vehErr && vehErr.code !== "42P01" && vehErr.code !== "PGRST205") {
+        throw new Error(`Tabela Veículos: ${vehErr.message}`);
+      }
       
       const { data: remoteOperators, error: opErr } = await client.from("dbo_operadores").select("*");
-      if (opErr) throw new Error(`Tabela Operadores: ${opErr.message}`);
+      if (opErr && opErr.code !== "42P01" && opErr.code !== "PGRST205") {
+        throw new Error(`Tabela Operadores: ${opErr.message}`);
+      }
       
       const { data: remoteTrips, error: tripErr } = await client.from("dbo_viagens").select("*");
-      if (tripErr) throw new Error(`Tabela Viagens: ${tripErr.message}`);
+      if (tripErr && tripErr.code !== "42P01" && tripErr.code !== "PGRST205") {
+        throw new Error(`Tabela Viagens: ${tripErr.message}`);
+      }
       
       const { data: remoteLogs, error: logErr } = await client.from("dbo_logs_auditoria").select("*");
-      if (logErr) throw new Error(`Tabela Auditoria: ${logErr.message}`);
+      if (logErr && logErr.code !== "42P01" && logErr.code !== "PGRST205") {
+        throw new Error(`Tabela Auditoria: ${logErr.message}`);
+      }
       
       if (remoteDrivers && remoteDrivers.length > 0) {
-        setDrivers(remoteDrivers);
-        localStorage.setItem("displan_drivers", JSON.stringify(remoteDrivers));
-      }
-      if (remoteVehicles && remoteVehicles.length > 0) {
-        setVehicles(remoteVehicles);
-        localStorage.setItem("displan_vehicles", JSON.stringify(remoteVehicles));
-      }
-      if (remoteOperators && remoteOperators.length > 0) {
-        setOperators(remoteOperators);
-        localStorage.setItem("displan_operators", JSON.stringify(remoteOperators));
-      }
-      if (remoteTrips && remoteTrips.length > 0) {
-        const formattedTrips = remoteTrips.map((t: any) => ({
-          ...t,
-          stops: typeof t.stops === "string" ? JSON.parse(t.stops) : t.stops
+        const mapped: Driver[] = remoteDrivers.map((d: any) => ({
+          id: String(d.id),
+          name: String(d.name || ""),
+          rating: Number(d.rating ?? 5.0),
+          type: (d.type || "FIXO") as "FIXO" | "AGREGADO",
+          cnh: String(d.cnh || ""),
+          phone: String(d.phone || ""),
+          pgrStatus: (d.pgrStatus || d.pgrstatus || "ATIVO") as "ATIVO" | "INATIVO" | "PENDENTE",
+          vehicleModel: String(d.vehicleModel || d.vehicle_model || "Scania R450"),
+          photo: String(d.photo || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=150"),
+          status: String(d.status || "Disponível")
         }));
-        setTrips(formattedTrips);
-        localStorage.setItem("displan_trips", JSON.stringify(formattedTrips));
+        setDrivers(mapped);
+        localStorage.setItem("displan_drivers", JSON.stringify(mapped));
       }
+
+      if (remoteVehicles && remoteVehicles.length > 0) {
+        const mapped = remoteVehicles.map((v: any) => ({
+          plate: String(v.plate),
+          fleetNumber: String(v.fleetNumber || v.fleetnumber || ""),
+          model: String(v.model || ""),
+          status: v.status || "DISPONÍVEL",
+          fuelLevel: Number(v.fuelLevel ?? v.fuellevel ?? 100),
+          inspection: v.inspection || "OK"
+        }));
+        setVehicles(mapped);
+        localStorage.setItem("displan_vehicles", JSON.stringify(mapped));
+      }
+
+      if (remoteOperators && remoteOperators.length > 0) {
+        const mapped = remoteOperators.map((op: any) => ({
+          id: String(op.id),
+          name: String(op.name || ""),
+          email: String(op.email || ""),
+          accessLevel: op.accessLevel || op.accesslevel || "Operador",
+          status: op.status || "Ativo",
+          lastAccess: String(op.lastAccess || op.lastaccess || "Nunca"),
+          initials: String(op.initials || op.name?.substring(0, 2).toUpperCase() || "OP"),
+          password: String(op.password || "123456")
+        }));
+        setOperators(mapped);
+        localStorage.setItem("displan_operators", JSON.stringify(mapped));
+      }
+
+      if (remoteTrips && remoteTrips.length > 0) {
+        const mapped: Trip[] = remoteTrips.map((t: any) => {
+          let stopsArr = [];
+          if (Array.isArray(t.stops)) {
+            stopsArr = t.stops;
+          } else if (typeof t.stops === "string" && t.stops.trim() !== "") {
+            try {
+              stopsArr = JSON.parse(t.stops);
+            } catch (e) {
+              stopsArr = [];
+            }
+          }
+          return {
+            id: String(t.id),
+            plate: String(t.plate || ""),
+            driverName: String(t.driverName || t.drivername || ""),
+            assistantName: String(t.assistantName || t.assistantname || ""),
+            status: t.status || "Aguardando",
+            macro: String(t.macro || "São Paulo - SP"),
+            originCity: String(t.originCity || t.origincity || "São Paulo, SP"),
+            destinationCity: String(t.destinationCity || t.destinationcity || ""),
+            destinationName: String(t.destinationName || t.destinationname || ""),
+            observations: String(t.observations || ""),
+            departureTime: String(t.departureTime || t.departuretime || "08:00"),
+            initialKm: Number(t.initialKm ?? t.initialkm ?? 100000),
+            finalKm: String(t.finalKm || t.finalkm || "--"),
+            efficiency: Number(t.efficiency ?? 95),
+            signalization: String(t.signalization || "100% OK"),
+            stops: stopsArr,
+            date: String(t.date || ""),
+            fleetNumber: String(t.fleetNumber || t.fleetnumber || "")
+          };
+        });
+        setTrips(mapped);
+        localStorage.setItem("displan_trips", JSON.stringify(mapped));
+      }
+
       if (remoteLogs && remoteLogs.length > 0) {
-        setAuditLogs(remoteLogs);
-        localStorage.setItem("displan_audit_logs", JSON.stringify(remoteLogs));
+        const mapped = remoteLogs.map((l: any) => ({
+          id: String(l.id),
+          type: l.type || "info",
+          message: String(l.message || ""),
+          metadata: String(l.metadata || ""),
+          timestamp: String(l.timestamp || new Date().toISOString())
+        }));
+        setAuditLogs(mapped);
+        localStorage.setItem("displan_audit_logs", JSON.stringify(mapped));
       }
       
       setSupabaseStatus("connected");
-      triggerToast("Dados importados do Supabase com sucesso!");
-      addAuditLog("success", "Dados importados do Supabase atualizados localmente", "Supabase Sync");
+      if (!silent) {
+        triggerToast("Dados importados do Supabase com sucesso!");
+        addAuditLog("success", "Dados importados do Supabase atualizados localmente", "Supabase Sync");
+      }
     } catch (e: any) {
       console.error("Download sync error:", e);
       setSupabaseErrorMsg(e.message);
-      triggerToast(`Erro ao importar dados: ${e.message}`);
-      addAuditLog("error", `Falha na importação: ${e.message}`, "Supabase Sync");
+      if (!silent) {
+        triggerToast(`Erro ao importar dados: ${e.message}`);
+        addAuditLog("error", `Falha na importação: ${e.message}`, "Supabase Sync");
+      }
     } finally {
       setIsSupabaseSyncing(false);
     }
   };
 
-  // Test connection on mount
+  // Auto-connect and sync from Supabase on mount
   React.useEffect(() => {
-    if (isMounted) {
-      const timer = setTimeout(() => {
-        testSupabaseConnection(true);
-      }, 500);
-      return () => clearTimeout(timer);
+    if (typeof window !== "undefined") {
+      const storedTrips = localStorage.getItem("displan_trips");
+      const storedVehicles = localStorage.getItem("displan_vehicles");
+      const storedOperators = localStorage.getItem("displan_operators");
+      const storedDrivers = localStorage.getItem("displan_drivers");
+      const storedLogs = localStorage.getItem("displan_audit_logs");
+      const storedUser = localStorage.getItem("displan_current_user");
+
+      setTrips(storedTrips ? JSON.parse(storedTrips) : INITIAL_TRIPS);
+      setVehicles(storedVehicles ? JSON.parse(storedVehicles) : INITIAL_VEHICLES);
+      setOperators(storedOperators ? JSON.parse(storedOperators) : INITIAL_OPERATORS);
+      setDrivers(storedDrivers ? JSON.parse(storedDrivers) : INITIAL_DRIVERS);
+      setAuditLogs(storedLogs ? JSON.parse(storedLogs) : INITIAL_AUDIT_LOGS);
+      if (storedUser) {
+        try {
+          setCurrentUser(JSON.parse(storedUser));
+        } catch (e) {
+          console.error("Erro ao carregar usuário logado:", e);
+        }
+      }
+      setIsMounted(true);
+
+      if (supabaseUrlInput && supabaseKeyInput) {
+        const timer = setTimeout(() => {
+          importFromSupabase(true);
+        }, 600);
+        return () => clearTimeout(timer);
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMounted]);
+  }, []);
 
 
 
@@ -1730,6 +1874,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     const updated = trips.filter(t => t.id !== id);
     setTrips(updated);
     saveState("displan_trips", updated);
+    deleteFromSupabase("dbo_viagens", "id", id);
     addAuditLog("info", `Viagem ${id} excluída do painel`, "Operação manual");
     triggerToast(`Viagem ${id} removida.`);
   };
@@ -1738,8 +1883,34 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     const updated = vehicles.filter(v => v.plate !== plate);
     setVehicles(updated);
     saveState("displan_vehicles", updated);
+    deleteFromSupabase("dbo_veiculos", "plate", plate);
     addAuditLog("info", `Veículo ${plate} removido do sistema`, "Frota");
     triggerToast(`Veículo ${plate} removido da frota.`);
+  };
+
+  const deleteDriver = (id: string) => {
+    const drv = drivers.find(d => d.id === id);
+    const updated = drivers.filter(d => d.id !== id);
+    setDrivers(updated);
+    saveState("displan_drivers", updated);
+    deleteFromSupabase("dbo_motoristas", "id", id);
+    addAuditLog("info", `Motorista ${drv?.name || id} removido do sistema`, `ID: ${id}`);
+    triggerToast(`Motorista ${drv?.name || id} desvinculado.`);
+  };
+
+  const deleteOperator = (id: string) => {
+    const op = operators.find(o => o.id === id);
+    if (id === "OP-01") {
+      triggerToast("O operador principal do sistema não pode ser excluído.");
+      return;
+    }
+    const updated = operators.filter(o => o.id !== id);
+    setOperators(updated);
+    saveState("displan_operators", updated);
+    deleteFromSupabase("dbo_operadores", "id", id);
+    deleteFromSupabase("dbo_usuarios_autenticacao", "id", id);
+    addAuditLog("info", `Operador ${op?.name || id} removido do sistema`, "Segurança");
+    triggerToast(`Operador ${op?.name || id} excluído.`);
   };
 
   const addAuditLog = (type: "success" | "error" | "info", message: string, metadata: string) => {
@@ -4085,14 +4256,8 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                         </button>
 
                         <button 
-                          onClick={() => {
-                            const updated = drivers.filter(d => d.id !== driver.id);
-                            setDrivers(updated);
-                            saveState("displan_drivers", updated);
-                            addAuditLog("info", `Motorista ${driver.name} removido do sistema`, `ID: ${driver.id}`);
-                            triggerToast(`Motorista ${driver.name} desvinculado.`);
-                          }}
-                          className="text-slate-400 hover:text-red-600 p-1 rounded"
+                          onClick={() => deleteDriver(driver.id)}
+                          className="text-slate-400 hover:text-red-600 p-1 rounded cursor-pointer"
                           title="Demitir / Remover"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -4234,13 +4399,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               </button>
                               {op.id !== "OP-01" && (
                                 <button 
-                                  onClick={() => {
-                                    const updated = operators.filter(o => o.id !== op.id);
-                                    setOperators(updated);
-                                    saveState("displan_operators", updated);
-                                    addAuditLog("info", `Operador ${op.name} removido do sistema`, "Segurança");
-                                    triggerToast(`Operador ${op.name} excluído.`);
-                                  }}
+                                  onClick={() => deleteOperator(op.id)}
                                   className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors cursor-pointer"
                                   title="Deletar Operador"
                                 >
@@ -4465,7 +4624,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                     </button>
 
                     <button
-                      onClick={importFromSupabase}
+                      onClick={() => importFromSupabase(false)}
                       disabled={isSupabaseSyncing || supabaseStatus !== "connected"}
                       className="flex-grow inline-flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white font-bold text-xs py-2.5 px-4 rounded-lg transition-all cursor-pointer border border-slate-700 font-sans"
                     >
