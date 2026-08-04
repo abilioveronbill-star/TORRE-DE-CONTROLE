@@ -1018,6 +1018,8 @@ export default function Page() {
         throw new Error(`Tabela Operadores: ${msg}`);
       }
       
+      const { data: remoteAuthUsers } = await client.from("dbo_usuarios_autenticacao").select("*");
+
       const { data: remoteTrips, error: tripErr } = await client.from("dbo_viagens").select("*");
       if (tripErr && tripErr.code !== "42P01" && tripErr.code !== "PGRST205") {
         const msg = tripErr.message?.includes("fetch") || tripErr.message?.includes("TypeError")
@@ -1064,19 +1066,50 @@ export default function Page() {
         localStorage.setItem("displan_vehicles", JSON.stringify(mapped));
       }
 
-      if (remoteOperators && remoteOperators.length > 0) {
-        const mapped = remoteOperators.map((op: any) => ({
-          id: String(op.id),
-          name: String(op.name || ""),
-          email: String(op.email || ""),
-          accessLevel: op.accessLevel || op.accesslevel || "Operador",
-          status: op.status || "Ativo",
-          lastAccess: String(op.lastAccess || op.lastaccess || "Nunca"),
-          initials: String(op.initials || op.name?.substring(0, 2).toUpperCase() || "OP"),
-          password: String(op.password || "123456")
-        }));
-        setOperators(mapped);
-        localStorage.setItem("displan_operators", JSON.stringify(mapped));
+      const combinedRawOperators = [
+        ...(remoteOperators || []),
+        ...(remoteAuthUsers || [])
+      ];
+
+      if (combinedRawOperators.length > 0) {
+        const uniqueMap = new Map<string, Operator>();
+        combinedRawOperators.forEach((op: any) => {
+          const email = String(op.email || "").toLowerCase().trim();
+          if (!email) return;
+
+          const rawStatus = String(op.status || "").trim().toLowerCase();
+          const isInactive = rawStatus === "inativo" || rawStatus === "inactive" || rawStatus === "disabled" || rawStatus === "bloqueado";
+          const normalizedStatus: "Ativo" | "Inativo" = isInactive ? "Inativo" : "Ativo";
+
+          const existing = uniqueMap.get(email);
+          const mappedOp: Operator = {
+            id: String(op.id || existing?.id || generateUniqueId("OP")),
+            name: String(op.name || existing?.name || email.split("@")[0]),
+            email: email,
+            accessLevel: (op.accessLevel || op.accesslevel || op.access_level || existing?.accessLevel || "Operador") as any,
+            status: normalizedStatus,
+            lastAccess: String(op.lastAccess || op.lastaccess || op.lastLogin || op.lastlogin || existing?.lastAccess || "Nunca"),
+            initials: String(op.initials || op.name?.substring(0, 2).toUpperCase() || existing?.initials || "OP"),
+            password: String(op.password || existing?.password || "123456")
+          };
+
+          if (!existing || (mappedOp.password && mappedOp.password !== "123456")) {
+            uniqueMap.set(email, mappedOp);
+          }
+        });
+
+        const mapped = Array.from(uniqueMap.values());
+        if (mapped.length > 0) {
+          setOperators(mapped);
+          localStorage.setItem("displan_operators", JSON.stringify(mapped));
+          if (currentUser && currentUser.email) {
+            const currentFresh = mapped.find(o => o.email.toLowerCase().trim() === currentUser.email.toLowerCase().trim());
+            if (currentFresh) {
+              setCurrentUser(currentFresh);
+              localStorage.setItem("displan_current_user", JSON.stringify(currentFresh));
+            }
+          }
+        }
       }
 
       if (remoteTrips && remoteTrips.length > 0) {
@@ -1193,7 +1226,7 @@ export default function Page() {
 
 
   // Auth Handler Functions
-  const handleLocalLogin = (e: React.FormEvent) => {
+  const handleLocalLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
     
@@ -1204,16 +1237,73 @@ export default function Page() {
 
     const emailClean = authEmail.toLowerCase().trim();
     const storedOps = localStorage.getItem("displan_operators");
-    const currentOperatorsList: Operator[] = storedOps ? JSON.parse(storedOps) : (operators.length > 0 ? operators : INITIAL_OPERATORS);
+    const baseOpsList: Operator[] = storedOps ? JSON.parse(storedOps) : (operators.length > 0 ? operators : INITIAL_OPERATORS);
+    let currentOperatorsList: Operator[] = [...baseOpsList];
     
-    const matched = currentOperatorsList.find(o => o.email.toLowerCase().trim() === emailClean);
+    let matched = currentOperatorsList.find(o => o.email.toLowerCase().trim() === emailClean);
+
+    // Live query Supabase if available
+    const client = getActiveClient();
+    if (client) {
+      try {
+        let supabaseAuthSuccess = false;
+        try {
+          const { data: authData, error: authErr } = await client.auth.signInWithPassword({
+            email: emailClean,
+            password: authPassword
+          });
+          if (!authErr && authData?.user) {
+            supabaseAuthSuccess = true;
+          }
+        } catch (aErr) {
+          // ignore
+        }
+
+        const { data: remoteOps } = await client.from("dbo_operadores").select("*").ilike("email", emailClean);
+        const { data: remoteUsers } = await client.from("dbo_usuarios_autenticacao").select("*").ilike("email", emailClean);
+
+        const foundDbUser = (remoteOps && remoteOps[0]) || (remoteUsers && remoteUsers[0]);
+
+        if (foundDbUser || supabaseAuthSuccess) {
+          const rawStatus = String(foundDbUser?.status || matched?.status || "").trim().toLowerCase();
+          const isInactive = rawStatus === "inativo" || rawStatus === "inactive" || rawStatus === "disabled" || rawStatus === "bloqueado";
+          const normalizedStatus: "Ativo" | "Inativo" = isInactive ? "Inativo" : "Ativo";
+
+          const fetchedOp: Operator = {
+            id: String(foundDbUser?.id || matched?.id || generateUniqueId("OP")),
+            name: String(foundDbUser?.name || matched?.name || emailClean.split("@")[0]),
+            email: emailClean,
+            accessLevel: (foundDbUser?.accessLevel || foundDbUser?.accesslevel || matched?.accessLevel || "Operador") as any,
+            status: normalizedStatus,
+            lastAccess: "Hoje, " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
+            initials: String(foundDbUser?.initials || matched?.initials || emailClean.substring(0, 2).toUpperCase()),
+            password: String(foundDbUser?.password || authPassword || matched?.password || "123456")
+          };
+
+          matched = fetchedOp;
+
+          const existingIdx = currentOperatorsList.findIndex(o => o.email.toLowerCase().trim() === emailClean);
+          if (existingIdx >= 0) {
+            currentOperatorsList[existingIdx] = fetchedOp;
+          } else {
+            currentOperatorsList = [fetchedOp, ...currentOperatorsList];
+          }
+          setOperators(currentOperatorsList);
+          localStorage.setItem("displan_operators", JSON.stringify(currentOperatorsList));
+        }
+      } catch (err) {
+        console.warn("Aviso ao validar login no Supabase:", err);
+      }
+    }
+
     if (!matched) {
       setAuthError("E-mail não cadastrado no sistema. Verifique o e-mail ou crie uma nova conta.");
       return;
     }
     
-    if (matched.status === "Inativo") {
-      setAuthError("Esta conta de operador está inativa no sistema. Entre em contato com o administrador.");
+    const rawStatus = String(matched.status || "").trim().toLowerCase();
+    if (rawStatus === "inativo" || rawStatus === "inactive" || rawStatus === "disabled" || rawStatus === "bloqueado") {
+      setAuthError("Esta conta de operador está inativa no sistema. Entre em contato com o administrador para ativá-la.");
       return;
     }
     
@@ -1227,6 +1317,7 @@ export default function Page() {
     // Set Logged In
     const loggedUser: Operator = {
       ...matched,
+      status: "Ativo",
       lastAccess: "Hoje, " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
     };
     setCurrentUser(loggedUser);
@@ -1234,7 +1325,7 @@ export default function Page() {
     
     // Update last access in operators list
     const updatedWithAccess = currentOperatorsList.map(o => {
-      if (o.id === matched.id) {
+      if (o.id === matched!.id || o.email.toLowerCase().trim() === emailClean) {
         return loggedUser;
       }
       return o;
