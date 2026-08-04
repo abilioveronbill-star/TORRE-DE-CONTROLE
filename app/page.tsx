@@ -661,6 +661,19 @@ export default function Page() {
   });
 
   // Save states helper - persists to localStorage and automatically syncs to Supabase
+  const addAuditLog = (type: "success" | "error" | "info", message: string, metadata: string) => {
+    const newLog: AuditLog = {
+      id: getRandomId("LOG", 1000, 9999),
+      type,
+      message,
+      timestamp: new Date().toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+      metadata,
+    };
+    const updated = [newLog, ...auditLogs.slice(0, 8)];
+    setAuditLogs(updated);
+    saveState("displan_audit_logs", updated);
+  };
+
   const saveState = (key: string, data: any) => {
     localStorage.setItem(key, JSON.stringify(data));
     const client = getActiveClient();
@@ -682,11 +695,11 @@ export default function Page() {
       if (!client) return;
       const { error } = await client.from(table).delete().eq(idColumn, idValue);
       if (error) {
-        console.error(`Erro ao excluir do Supabase (${table}):`, error.message);
+        console.warn(`Aviso ao excluir do Supabase (${table}):`, error.message);
         setSupabaseErrorMsg(`Erro ao deletar em ${table}: ${error.message}`);
       }
     } catch (e: any) {
-      console.error(`Exceção ao excluir do Supabase (${table}):`, e?.message || e);
+      console.warn(`Exceção ao excluir do Supabase (${table}):`, e?.message || e);
     }
   };
 
@@ -704,7 +717,9 @@ export default function Page() {
           cnh: d.cnh || "",
           phone: d.phone || "",
           "pgrStatus": d.pgrStatus || "ATIVO",
+          pgrstatus: d.pgrStatus || "ATIVO",
           "vehicleModel": d.vehicleModel || d.vehicle_model || "",
+          vehiclemodel: d.vehicleModel || d.vehicle_model || "",
           photo: d.photo || "",
           status: d.status || "Disponível"
         }));
@@ -714,9 +729,11 @@ export default function Page() {
         const payload = data.map((v: any) => ({
           plate: v.plate,
           "fleetNumber": v.fleetNumber || "",
+          fleetnumber: v.fleetNumber || "",
           model: v.model || "",
           status: v.status || "DISPONÍVEL",
           "fuelLevel": Number(v.fuelLevel ?? 100),
+          fuellevel: Number(v.fuelLevel ?? 100),
           inspection: v.inspection || "OK"
         }));
         const { error } = await client.from("dbo_veiculos").upsert(payload);
@@ -727,8 +744,10 @@ export default function Page() {
           name: op.name,
           email: op.email,
           "accessLevel": op.accessLevel || "Operador",
+          accesslevel: op.accessLevel || "Operador",
           status: op.status || "Ativo",
           "lastAccess": op.lastAccess || "Nunca",
+          lastaccess: op.lastAccess || "Nunca",
           initials: op.initials || "OP",
           password: op.password || "123456"
         }));
@@ -741,9 +760,12 @@ export default function Page() {
           email: op.email,
           password: op.password || "123456",
           "accessLevel": op.accessLevel || "Operador",
+          accesslevel: op.accessLevel || "Operador",
           status: op.status || "Ativo",
           "lastLogin": op.lastAccess || "Nunca",
-          "createdAt": "2024-01-01"
+          lastlogin: op.lastAccess || "Nunca",
+          "createdAt": "2024-01-01",
+          createdat: "2024-01-01"
         }));
         const { error: err2 } = await client.from("dbo_usuarios_autenticacao").upsert(payloadAuth);
         if (err2) {
@@ -754,21 +776,30 @@ export default function Page() {
           id: t.id,
           plate: t.plate,
           "driverName": t.driverName,
+          drivername: t.driverName,
           "assistantName": t.assistantName || "",
+          assistantname: t.assistantName || "",
           status: t.status,
           macro: t.macro || "São Paulo - SP",
           "originCity": t.originCity || "São Paulo, SP",
+          origincity: t.originCity || "São Paulo, SP",
           "destinationCity": t.destinationCity || "",
+          destinationcity: t.destinationCity || "",
           "destinationName": t.destinationName || "",
+          destinationname: t.destinationName || "",
           observations: t.observations || "",
           "departureTime": t.departureTime || "08:00",
+          departuretime: t.departureTime || "08:00",
           "initialKm": Number(t.initialKm || 0),
+          initialkm: Number(t.initialKm || 0),
           "finalKm": String(t.finalKm || ""),
+          finalkm: String(t.finalKm || ""),
           efficiency: Number(t.efficiency || 95),
           signalization: t.signalization || "100% OK",
           stops: Array.isArray(t.stops) ? t.stops : [],
           date: t.date || "",
-          "fleetNumber": t.fleetNumber || ""
+          "fleetNumber": t.fleetNumber || "",
+          fleetnumber: t.fleetNumber || ""
         }));
         const { error } = await client.from("dbo_viagens").upsert(payloadTrips);
         if (error) throw error;
@@ -787,12 +818,16 @@ export default function Page() {
       setSupabaseStatus("connected");
       setSupabaseErrorMsg(null);
     } catch (e: any) {
-      console.error(`Erro ao sincronizar ${key} com o Supabase:`, e?.message || e);
-      setSupabaseStatus("error");
       const errDetail = e?.message || e?.details || String(e);
-      setSupabaseErrorMsg(`Erro ao salvar no Supabase (${key}): ${errDetail}`);
+      const isFetchError = errDetail.includes("Failed to fetch") || errDetail.includes("TypeError") || errDetail.includes("fetch");
+      const friendlyDetail = isFetchError
+        ? "Erro de conexão com o Supabase (URL inacessível ou falha de rede)"
+        : errDetail;
+      console.warn(`Aviso ao sincronizar ${key} com o Supabase:`, friendlyDetail);
+      setSupabaseStatus("error");
+      setSupabaseErrorMsg(`Erro ao salvar no Supabase (${key}): ${friendlyDetail}`);
       if (!silent) {
-        triggerToast(`⚠️ Erro no Supabase (${key}): ${errDetail}`);
+        triggerToast(`⚠️ Erro no Supabase (${key}): ${friendlyDetail}`);
       }
     }
   };
@@ -895,35 +930,51 @@ export default function Page() {
     try {
       const client = getActiveClient();
       if (!client) {
+        setSupabaseStatus("disconnected");
         if (!silent) {
-          throw new Error("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
+          triggerToast("Configuração do Supabase ausente. Preencha a URL e a Chave nas configurações.");
         }
         return;
       }
 
       const { data: remoteDrivers, error: drvErr } = await client.from("dbo_motoristas").select("*");
       if (drvErr && drvErr.code !== "42P01" && drvErr.code !== "PGRST205") {
-        throw new Error(`Tabela Motoristas: ${drvErr.message}`);
+        const msg = drvErr.message?.includes("fetch") || drvErr.message?.includes("TypeError")
+          ? "Erro de conexão com o servidor Supabase"
+          : drvErr.message;
+        throw new Error(`Tabela Motoristas: ${msg}`);
       }
       
       const { data: remoteVehicles, error: vehErr } = await client.from("dbo_veiculos").select("*");
       if (vehErr && vehErr.code !== "42P01" && vehErr.code !== "PGRST205") {
-        throw new Error(`Tabela Veículos: ${vehErr.message}`);
+        const msg = vehErr.message?.includes("fetch") || vehErr.message?.includes("TypeError")
+          ? "Erro de conexão com o servidor Supabase"
+          : vehErr.message;
+        throw new Error(`Tabela Veículos: ${msg}`);
       }
       
       const { data: remoteOperators, error: opErr } = await client.from("dbo_operadores").select("*");
       if (opErr && opErr.code !== "42P01" && opErr.code !== "PGRST205") {
-        throw new Error(`Tabela Operadores: ${opErr.message}`);
+        const msg = opErr.message?.includes("fetch") || opErr.message?.includes("TypeError")
+          ? "Erro de conexão com o servidor Supabase"
+          : opErr.message;
+        throw new Error(`Tabela Operadores: ${msg}`);
       }
       
       const { data: remoteTrips, error: tripErr } = await client.from("dbo_viagens").select("*");
       if (tripErr && tripErr.code !== "42P01" && tripErr.code !== "PGRST205") {
-        throw new Error(`Tabela Viagens: ${tripErr.message}`);
+        const msg = tripErr.message?.includes("fetch") || tripErr.message?.includes("TypeError")
+          ? "Erro de conexão com o servidor Supabase"
+          : tripErr.message;
+        throw new Error(`Tabela Viagens: ${msg}`);
       }
       
       const { data: remoteLogs, error: logErr } = await client.from("dbo_logs_auditoria").select("*");
       if (logErr && logErr.code !== "42P01" && logErr.code !== "PGRST205") {
-        throw new Error(`Tabela Auditoria: ${logErr.message}`);
+        const msg = logErr.message?.includes("fetch") || logErr.message?.includes("TypeError")
+          ? "Erro de conexão com o servidor Supabase"
+          : logErr.message;
+        throw new Error(`Tabela Auditoria: ${msg}`);
       }
       
       if (remoteDrivers && remoteDrivers.length > 0) {
@@ -1026,11 +1077,18 @@ export default function Page() {
         addAuditLog("success", "Dados importados do Supabase atualizados localmente", "Supabase Sync");
       }
     } catch (e: any) {
-      console.error("Download sync error:", e);
-      setSupabaseErrorMsg(e.message);
+      const rawMsg = e?.message || String(e);
+      const isFetchError = rawMsg.includes("Failed to fetch") || rawMsg.includes("TypeError") || rawMsg.includes("fetch");
+      const friendlyMsg = isFetchError
+        ? "Erro de conexão com o Supabase (Servidor inacessível ou falha de rede)."
+        : rawMsg;
+
+      console.warn("Aviso ao importar dados do Supabase:", friendlyMsg);
+      setSupabaseStatus("error");
+      setSupabaseErrorMsg(friendlyMsg);
       if (!silent) {
-        triggerToast(`Erro ao importar dados: ${e.message}`);
-        addAuditLog("error", `Falha na importação: ${e.message}`, "Supabase Sync");
+        triggerToast(`Erro ao importar dados: ${friendlyMsg}`);
+        addAuditLog("error", `Falha na importação: ${friendlyMsg}`, "Supabase Sync");
       }
     } finally {
       setIsSupabaseSyncing(false);
@@ -1040,34 +1098,39 @@ export default function Page() {
   // Auto-connect and sync from Supabase on mount
   React.useEffect(() => {
     if (typeof window !== "undefined") {
-      const storedTrips = localStorage.getItem("displan_trips");
-      const storedVehicles = localStorage.getItem("displan_vehicles");
-      const storedOperators = localStorage.getItem("displan_operators");
-      const storedDrivers = localStorage.getItem("displan_drivers");
-      const storedLogs = localStorage.getItem("displan_audit_logs");
-      const storedUser = localStorage.getItem("displan_current_user");
+      const timer = setTimeout(() => {
+        const storedTrips = localStorage.getItem("displan_trips");
+        const storedVehicles = localStorage.getItem("displan_vehicles");
+        const storedOperators = localStorage.getItem("displan_operators");
+        const storedDrivers = localStorage.getItem("displan_drivers");
+        const storedLogs = localStorage.getItem("displan_audit_logs");
+        const storedUser = localStorage.getItem("displan_current_user");
 
-      setTrips(storedTrips ? JSON.parse(storedTrips) : INITIAL_TRIPS);
-      setVehicles(storedVehicles ? JSON.parse(storedVehicles) : INITIAL_VEHICLES);
-      setOperators(storedOperators ? JSON.parse(storedOperators) : INITIAL_OPERATORS);
-      setDrivers(storedDrivers ? JSON.parse(storedDrivers) : INITIAL_DRIVERS);
-      setAuditLogs(storedLogs ? JSON.parse(storedLogs) : INITIAL_AUDIT_LOGS);
-      if (storedUser) {
-        try {
-          setCurrentUser(JSON.parse(storedUser));
-        } catch (e) {
-          console.error("Erro ao carregar usuário logado:", e);
+        setTrips(storedTrips ? JSON.parse(storedTrips) : INITIAL_TRIPS);
+        setVehicles(storedVehicles ? JSON.parse(storedVehicles) : INITIAL_VEHICLES);
+        setOperators(storedOperators ? JSON.parse(storedOperators) : INITIAL_OPERATORS);
+        setDrivers(storedDrivers ? JSON.parse(storedDrivers) : INITIAL_DRIVERS);
+        setAuditLogs(storedLogs ? JSON.parse(storedLogs) : INITIAL_AUDIT_LOGS);
+        if (storedUser) {
+          try {
+            setCurrentUser(JSON.parse(storedUser));
+          } catch (e) {
+            console.error("Erro ao carregar usuário logado:", e);
+            setCurrentUser(INITIAL_OPERATORS[0]);
+          }
+        } else {
+          setCurrentUser(INITIAL_OPERATORS[0]);
         }
-      }
-      setIsMounted(true);
+        setIsMounted(true);
 
-      if (supabaseUrlInput && supabaseKeyInput) {
-        const timer = setTimeout(() => {
+        if (supabaseUrlInput && supabaseKeyInput) {
           importFromSupabase(true);
-        }, 600);
-        return () => clearTimeout(timer);
-      }
+        }
+      }, 0);
+
+      return () => clearTimeout(timer);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
 
@@ -1375,13 +1438,13 @@ export default function Page() {
   }, [drivers, selectedDriverForRoute]);
 
   const handleViewDriverRoute = (driver: Driver) => {
-    const associatedTrip = trips.find(t => t.driverName.toLowerCase() === driver.name.toLowerCase());
+    const associatedTrip = trips.find(t => (t.driverName || "").toLowerCase() === (driver?.name || "").toLowerCase());
     setSelectedDriverForRoute(driver);
     setSelectedDriverTrip(associatedTrip || null);
   };
 
   const handleViewDriverRouteByTrip = (trip: Trip) => {
-    let driverObj = drivers.find(d => d.name.toLowerCase() === trip.driverName.toLowerCase());
+    let driverObj = drivers.find(d => (d.name || "").toLowerCase() === (trip?.driverName || "").toLowerCase());
     if (!driverObj) {
       driverObj = {
         id: "DRV-TEMP-" + trip.id,
@@ -1913,19 +1976,6 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     triggerToast(`Operador ${op?.name || id} excluído.`);
   };
 
-  const addAuditLog = (type: "success" | "error" | "info", message: string, metadata: string) => {
-    const newLog: AuditLog = {
-      id: getRandomId("LOG", 1000, 9999),
-      type,
-      message,
-      timestamp: new Date().toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
-      metadata,
-    };
-    const updated = [newLog, ...auditLogs.slice(0, 8)];
-    setAuditLogs(updated);
-    saveState("displan_audit_logs", updated);
-  };
-
   // -----------------------------------------------------------------------------
   // SIMULATOR TRIGGER
   // -----------------------------------------------------------------------------
@@ -2212,11 +2262,11 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
     
     totalFleet: vehicles.length,
     availableFleet: vehicles.filter(v => {
-      const hasActive = trips.some(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+      const hasActive = trips.some(t => (t.plate || "").toLowerCase() === (v.plate || "").toLowerCase() && t.status !== "Finalizada");
       return v.status !== "MANUTENÇÃO" && !hasActive;
     }).length,
     onRouteFleet: vehicles.filter(v => {
-      const hasActive = trips.some(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+      const hasActive = trips.some(t => (t.plate || "").toLowerCase() === (v.plate || "").toLowerCase() && t.status !== "Finalizada");
       return hasActive;
     }).length,
     maintenanceFleet: vehicles.filter(v => v.status === "MANUTENÇÃO").length,
@@ -2231,9 +2281,9 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   // FILTERING LOGIC
   // -----------------------------------------------------------------------------
   const filteredTrips = trips.filter(t => {
-    const matchesSearch = t.plate.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          t.driverName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          t.macro.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch = (t.plate || "").toLowerCase().includes((searchTerm || "").toLowerCase()) || 
+                          (t.driverName || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
+                          (t.macro || "").toLowerCase().includes((searchTerm || "").toLowerCase());
     const matchesStatus = statusFilter === "TODOS" || 
                           (statusFilter === "ALERTA" && t.status === "Alerta") ||
                           (statusFilter === "EM_TRANSITO" && t.status === "Em Trânsito") ||
@@ -2263,11 +2313,11 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   });
 
   const filteredVehicles = vehicles.filter(v => {
-    const matchesSearch = v.plate.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          v.model.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          v.fleetNumber.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch = (v.plate || "").toLowerCase().includes((searchTerm || "").toLowerCase()) || 
+                          (v.model || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
+                          (v.fleetNumber || "").toLowerCase().includes((searchTerm || "").toLowerCase());
 
-    const activeTrip = trips.find(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+    const activeTrip = trips.find(t => (t.plate || "").toLowerCase() === (v.plate || "").toLowerCase() && t.status !== "Finalizada");
 
     let matchesStatus = true;
     if (statusFilter === "ATIVAS") {
@@ -2288,8 +2338,8 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   });
 
   const filteredOperators = operators.filter(o => {
-    const matchesSearch = o.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          o.email.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch = (o.name || "").toLowerCase().includes((searchTerm || "").toLowerCase()) || 
+                          (o.email || "").toLowerCase().includes((searchTerm || "").toLowerCase());
     const matchesLevel = statusFilter === "TODOS" || 
                          (statusFilter === "ADMIN" && o.accessLevel === "Admin") ||
                          (statusFilter === "OPERADOR" && o.accessLevel === "Operador");
@@ -2297,9 +2347,9 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   });
 
   const filteredDrivers = drivers.filter(d => {
-    return d.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-           d.cnh.toLowerCase().includes(searchTerm.toLowerCase()) ||
-           d.vehicleModel.toLowerCase().includes(searchTerm.toLowerCase());
+    return (d.name || "").toLowerCase().includes((searchTerm || "").toLowerCase()) || 
+           (d.cnh || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
+           (d.vehicleModel || "").toLowerCase().includes((searchTerm || "").toLowerCase());
   });
 
   if (!isMounted || isAuthLoading) {
@@ -3183,15 +3233,15 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
             ) : (
               (() => {
                 const filteredTrips = trips.filter(t => {
-                  const query = activeTripSearch.toLowerCase().trim();
+                  const query = (activeTripSearch || "").toLowerCase().trim();
                   if (!query) return true;
                   return (
-                    t.driverName.toLowerCase().includes(query) ||
-                    t.plate.toLowerCase().includes(query) ||
+                    (t.driverName || "").toLowerCase().includes(query) ||
+                    (t.plate || "").toLowerCase().includes(query) ||
                     (t.fleetNumber && t.fleetNumber.toLowerCase().includes(query)) ||
-                    t.id.toLowerCase().includes(query) ||
+                    (t.id || "").toLowerCase().includes(query) ||
                     (t.macro && t.macro.toLowerCase().includes(query)) ||
-                    (t.stops && t.stops.some(s => s.destino && s.destino.toLowerCase().includes(query)))
+                    (t.stops && Array.isArray(t.stops) && t.stops.some(s => s && s.destino && s.destino.toLowerCase().includes(query)))
                   );
                 });
 
@@ -3232,15 +3282,15 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                                 setActiveTripSearch(val);
                                 // Auto-select first matching trip
                                 const matches = trips.filter(t => {
-                                  const q = val.toLowerCase().trim();
+                                  const q = (val || "").toLowerCase().trim();
                                   if (!q) return true;
                                   return (
-                                    t.driverName.toLowerCase().includes(q) ||
-                                    t.plate.toLowerCase().includes(q) ||
+                                    (t.driverName || "").toLowerCase().includes(q) ||
+                                    (t.plate || "").toLowerCase().includes(q) ||
                                     (t.fleetNumber && t.fleetNumber.toLowerCase().includes(q)) ||
-                                    t.id.toLowerCase().includes(q) ||
+                                    (t.id || "").toLowerCase().includes(q) ||
                                     (t.macro && t.macro.toLowerCase().includes(q)) ||
-                                    (t.stops && t.stops.some(s => s.destino && s.destino.toLowerCase().includes(q)))
+                                    (t.stops && Array.isArray(t.stops) && t.stops.some(s => s && s.destino && s.destino.toLowerCase().includes(q)))
                                   );
                                 });
                                 if (matches.length > 0) {
@@ -3399,15 +3449,15 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               setActiveTripSearch(val);
                               // Auto-select first matching trip
                               const matches = trips.filter(t => {
-                                const q = val.toLowerCase().trim();
+                                const q = (val || "").toLowerCase().trim();
                                 if (!q) return true;
                                 return (
-                                  t.driverName.toLowerCase().includes(q) ||
-                                  t.plate.toLowerCase().includes(q) ||
+                                  (t.driverName || "").toLowerCase().includes(q) ||
+                                  (t.plate || "").toLowerCase().includes(q) ||
                                   (t.fleetNumber && t.fleetNumber.toLowerCase().includes(q)) ||
-                                  t.id.toLowerCase().includes(q) ||
+                                  (t.id || "").toLowerCase().includes(q) ||
                                   (t.macro && t.macro.toLowerCase().includes(q)) ||
-                                  (t.stops && t.stops.some(s => s.destino && s.destino.toLowerCase().includes(q)))
+                                  (t.stops && Array.isArray(t.stops) && t.stops.some(s => s && s.destino && s.destino.toLowerCase().includes(q)))
                                 );
                               });
                               if (matches.length > 0) {
@@ -3894,7 +3944,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                       </tr>
                     ) : (
                       filteredVehicles.map((v) => {
-                        const activeTrip = trips.find(t => t.plate.toLowerCase() === v.plate.toLowerCase() && t.status !== "Finalizada");
+                        const activeTrip = trips.find(t => (t.plate || "").toLowerCase() === (v.plate || "").toLowerCase() && t.status !== "Finalizada");
                         const displayStatus = v.status === "MANUTENÇÃO" ? "MANUTENÇÃO" : (activeTrip ? "EM ROTA" : "DISPONÍVEL");
                         return (
                           <tr key={v.plate} className="hover:bg-slate-50/70 transition-colors">
@@ -5364,7 +5414,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                         setFormTripDriver(val);
                         setIsFormDriverDropdownOpen(true);
                         
-                        const past = trips.find(t => t.driverName.toLowerCase() === val.toLowerCase());
+                        const past = trips.find(t => (t.driverName || "").toLowerCase() === (val || "").toLowerCase());
                         if (past) {
                           setPrevTripFound(past);
                         } else {
@@ -5391,9 +5441,9 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                         />
                         <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl z-50 py-1 font-sans text-xs">
                           {(() => {
-                            const term = formTripDriver.toLowerCase().trim();
+                            const term = (formTripDriver || "").toLowerCase().trim();
                             const filtered = drivers.filter(d => 
-                              !term || d.name.toLowerCase().includes(term)
+                              !term || (d.name || "").toLowerCase().includes(term)
                             );
                             if (filtered.length === 0) {
                               return <div className="px-3 py-2 text-slate-400 italic">Nenhum motorista encontrado</div>;
@@ -5405,7 +5455,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                                 onClick={() => {
                                   setFormTripDriver(drv.name);
                                   setIsFormDriverDropdownOpen(false);
-                                  const past = trips.find(t => t.driverName.toLowerCase() === drv.name.toLowerCase());
+                                  const past = trips.find(t => (t.driverName || "").toLowerCase() === (drv.name || "").toLowerCase());
                                   if (past) {
                                     setPrevTripFound(past);
                                   } else {
@@ -5480,12 +5530,12 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                         />
                         <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-xl z-50 py-1 font-sans text-xs">
                           {(() => {
-                            const term = formTripPlate.toLowerCase().trim();
+                            const term = (formTripPlate || "").toLowerCase().trim();
                             const filtered = vehicles.filter(v => 
                               !term || 
-                              v.plate.toLowerCase().includes(term) ||
+                              (v.plate || "").toLowerCase().includes(term) ||
                               (v.fleetNumber && v.fleetNumber.toLowerCase().includes(term)) ||
-                              v.model.toLowerCase().includes(term)
+                              (v.model || "").toLowerCase().includes(term)
                             );
                             if (filtered.length === 0) {
                               return <div className="px-3 py-2 text-slate-400 italic">Nenhum veículo encontrado</div>;
@@ -5498,7 +5548,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                                   setFormTripPlate(v.plate);
                                   setIsFormVehicleDropdownOpen(false);
                                   // Auto-fill initial KM if available
-                                  const lastTrip = trips.find(t => t.plate.toLowerCase() === v.plate.toLowerCase());
+                                  const lastTrip = trips.find(t => (t.plate || "").toLowerCase() === (v.plate || "").toLowerCase());
                                   if (lastTrip && typeof lastTrip.finalKm === "number") {
                                     setFormTripInitialKm(lastTrip.finalKm);
                                   } else {

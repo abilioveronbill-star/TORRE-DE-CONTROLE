@@ -31,7 +31,8 @@ export function getSupabaseClient(url?: string, key?: string) {
 }
 
 // Custom SQL schema commands to help the user setup their tables in the Supabase SQL editor
-export const SUPABASE_SQL_DDL = `-- DDL para criação das tabelas no Supabase (Cole no editor SQL do Supabase)
+export const SUPABASE_SQL_DDL = `-- DDL e Migrations para criação das tabelas no Supabase (Displan)
+-- Cole e execute no 'SQL Editor' do Supabase Dashboard.
 
 -- 1. Tabela de Motoristas (dbo_motoristas)
 CREATE TABLE IF NOT EXISTS public.dbo_motoristas (
@@ -46,40 +47,49 @@ CREATE TABLE IF NOT EXISTS public.dbo_motoristas (
   photo TEXT,
   status TEXT DEFAULT 'Disponível'
 );
+ALTER TABLE public.dbo_motoristas ADD COLUMN IF NOT EXISTS pgrstatus TEXT DEFAULT 'ATIVO';
+ALTER TABLE public.dbo_motoristas ADD COLUMN IF NOT EXISTS vehiclemodel TEXT;
 
 -- 2. Tabela de Veículos (dbo_veiculos)
 CREATE TABLE IF NOT EXISTS public.dbo_veiculos (
   plate TEXT PRIMARY KEY,
-  "fleetNumber" TEXT NOT NULL UNIQUE,
+  "fleetNumber" TEXT NOT NULL,
   model TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'DISPONÍVEL',
   "fuelLevel" INT DEFAULT 100,
   inspection TEXT DEFAULT 'OK'
 );
+ALTER TABLE public.dbo_veiculos ADD COLUMN IF NOT EXISTS fleetnumber TEXT;
+ALTER TABLE public.dbo_veiculos ADD COLUMN IF NOT EXISTS fuellevel INT DEFAULT 100;
 
 -- 3. Tabela de Operadores (dbo_operadores)
 CREATE TABLE IF NOT EXISTS public.dbo_operadores (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  email TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL,
   "accessLevel" TEXT NOT NULL DEFAULT 'Operador',
   status TEXT NOT NULL DEFAULT 'Ativo',
   "lastAccess" TEXT,
   initials TEXT,
   password TEXT
 );
+ALTER TABLE public.dbo_operadores ADD COLUMN IF NOT EXISTS accesslevel TEXT DEFAULT 'Operador';
+ALTER TABLE public.dbo_operadores ADD COLUMN IF NOT EXISTS lastaccess TEXT;
 
 -- 4. Tabela de Autenticação de Usuários (dbo_usuarios_autenticacao)
 CREATE TABLE IF NOT EXISTS public.dbo_usuarios_autenticacao (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  email TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL,
   password TEXT NOT NULL,
   "accessLevel" TEXT NOT NULL DEFAULT 'Operador',
   status TEXT NOT NULL DEFAULT 'Ativo',
   "lastLogin" TEXT,
-  "createdAt" TEXT NOT NULL
+  "createdAt" TEXT NOT NULL DEFAULT '2024-01-01'
 );
+ALTER TABLE public.dbo_usuarios_autenticacao ADD COLUMN IF NOT EXISTS accesslevel TEXT DEFAULT 'Operador';
+ALTER TABLE public.dbo_usuarios_autenticacao ADD COLUMN IF NOT EXISTS lastlogin TEXT;
+ALTER TABLE public.dbo_usuarios_autenticacao ADD COLUMN IF NOT EXISTS createdat TEXT DEFAULT '2024-01-01';
 
 -- 5. Tabela de Viagens (dbo_viagens)
 CREATE TABLE IF NOT EXISTS public.dbo_viagens (
@@ -102,6 +112,15 @@ CREATE TABLE IF NOT EXISTS public.dbo_viagens (
   date TEXT,
   "fleetNumber" TEXT
 );
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS drivername TEXT;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS assistantname TEXT;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS origincity TEXT;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS destinationcity TEXT;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS destinationname TEXT;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS departuretime TEXT;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS initialkm INT DEFAULT 0;
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS finalkm TEXT DEFAULT 'PENDENTE';
+ALTER TABLE public.dbo_viagens ADD COLUMN IF NOT EXISTS fleetnumber TEXT;
 
 -- 6. Tabela de Logs de Auditoria (dbo_logs_auditoria)
 CREATE TABLE IF NOT EXISTS public.dbo_logs_auditoria (
@@ -120,7 +139,15 @@ ALTER TABLE public.dbo_usuarios_autenticacao ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dbo_viagens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dbo_logs_auditoria ENABLE ROW LEVEL SECURITY;
 
--- Criar políticas de acesso público (para teste e uso simplificado com anon key)
+-- Conceder permissões para roles do Supabase (anon, authenticated, service_role)
+GRANT ALL ON TABLE public.dbo_motoristas TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.dbo_veiculos TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.dbo_operadores TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.dbo_usuarios_autenticacao TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.dbo_viagens TO anon, authenticated, service_role;
+GRANT ALL ON TABLE public.dbo_logs_auditoria TO anon, authenticated, service_role;
+
+-- Criar Políticas de RLS Permissivas (Acesso total para leitura/escrita com anon key)
 DROP POLICY IF EXISTS "Acesso total aos motoristas" ON public.dbo_motoristas;
 CREATE POLICY "Acesso total aos motoristas" ON public.dbo_motoristas FOR ALL USING (true) WITH CHECK (true);
 
