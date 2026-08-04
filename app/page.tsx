@@ -639,15 +639,17 @@ export default function Page() {
   // -----------------------------------------------------------------------------
   const [supabaseUrlInput, setSupabaseUrlInput] = React.useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("displan_supabase_url") || process.env.NEXT_PUBLIC_SUPABASE_URL || "";
+      const stored = localStorage.getItem("displan_supabase_url");
+      if (stored && stored.trim()) return stored;
     }
-    return "";
+    return process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kkxchkwphcjgsmledcts.supabase.co";
   });
   const [supabaseKeyInput, setSupabaseKeyInput] = React.useState(() => {
     if (typeof window !== "undefined") {
-      return localStorage.getItem("displan_supabase_key") || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+      const stored = localStorage.getItem("displan_supabase_key");
+      if (stored && stored.trim()) return stored;
     }
-    return "";
+    return process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "sb_publishable_8QBzY5XUp9ZjBSrHPqlqZw_Cen-a-rq";
   });
   const [supabaseStatus, setSupabaseStatus] = React.useState<"connected" | "disconnected" | "error" | "testing">("disconnected");
   const [isSupabaseSyncing, setIsSupabaseSyncing] = React.useState(false);
