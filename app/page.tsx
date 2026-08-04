@@ -703,13 +703,32 @@ export default function Page() {
     }
   };
 
+  const performSmartUpsert = async (client: any, table: string, camelPayload: any[], lowerPayload?: any[]) => {
+    if (!camelPayload || camelPayload.length === 0) return;
+    const { error } = await client.from(table).upsert(camelPayload);
+    if (error) {
+      if (lowerPayload && (
+        error.message?.includes("column") ||
+        error.message?.includes("does not exist") ||
+        error.code === "PGRST204" ||
+        error.code === "42703" ||
+        error.code === "PGRST108"
+      )) {
+        const { error: err2 } = await client.from(table).upsert(lowerPayload);
+        if (err2) throw err2;
+        return;
+      }
+      throw error;
+    }
+  };
+
   const syncSingleTableToSupabase = async (key: string, data: any, silent = false) => {
     try {
       const client = getActiveClient();
-      if (!client) return;
+      if (!client || !data || !Array.isArray(data) || data.length === 0) return;
 
       if (key === "displan_drivers") {
-        const payload = data.map((d: any) => ({
+        const camelPayload = data.map((d: any) => ({
           id: d.id,
           name: d.name,
           rating: Number(d.rating || 5.0),
@@ -717,92 +736,131 @@ export default function Page() {
           cnh: d.cnh || "",
           phone: d.phone || "",
           "pgrStatus": d.pgrStatus || "ATIVO",
-          pgrstatus: d.pgrStatus || "ATIVO",
           "vehicleModel": d.vehicleModel || d.vehicle_model || "",
+          photo: d.photo || "",
+          status: d.status || "Disponível"
+        }));
+        const lowerPayload = data.map((d: any) => ({
+          id: d.id,
+          name: d.name,
+          rating: Number(d.rating || 5.0),
+          type: d.type || "FIXO",
+          cnh: d.cnh || "",
+          phone: d.phone || "",
+          pgrstatus: d.pgrStatus || "ATIVO",
           vehiclemodel: d.vehicleModel || d.vehicle_model || "",
           photo: d.photo || "",
           status: d.status || "Disponível"
         }));
-        const { error } = await client.from("dbo_motoristas").upsert(payload);
-        if (error) throw error;
+        await performSmartUpsert(client, "dbo_motoristas", camelPayload, lowerPayload);
       } else if (key === "displan_vehicles") {
-        const payload = data.map((v: any) => ({
+        const camelPayload = data.map((v: any) => ({
           plate: v.plate,
           "fleetNumber": v.fleetNumber || "",
-          fleetnumber: v.fleetNumber || "",
           model: v.model || "",
           status: v.status || "DISPONÍVEL",
           "fuelLevel": Number(v.fuelLevel ?? 100),
+          inspection: v.inspection || "OK"
+        }));
+        const lowerPayload = data.map((v: any) => ({
+          plate: v.plate,
+          fleetnumber: v.fleetNumber || "",
+          model: v.model || "",
+          status: v.status || "DISPONÍVEL",
           fuellevel: Number(v.fuelLevel ?? 100),
           inspection: v.inspection || "OK"
         }));
-        const { error } = await client.from("dbo_veiculos").upsert(payload);
-        if (error) throw error;
+        await performSmartUpsert(client, "dbo_veiculos", camelPayload, lowerPayload);
       } else if (key === "displan_operators") {
-        const payloadOp = data.map((op: any) => ({
+        const camelOp = data.map((op: any) => ({
           id: op.id,
           name: op.name,
           email: op.email,
           "accessLevel": op.accessLevel || "Operador",
-          accesslevel: op.accessLevel || "Operador",
           status: op.status || "Ativo",
           "lastAccess": op.lastAccess || "Nunca",
+          initials: op.initials || "OP",
+          password: op.password || "123456"
+        }));
+        const lowerOp = data.map((op: any) => ({
+          id: op.id,
+          name: op.name,
+          email: op.email,
+          accesslevel: op.accessLevel || "Operador",
+          status: op.status || "Ativo",
           lastaccess: op.lastAccess || "Nunca",
           initials: op.initials || "OP",
           password: op.password || "123456"
         }));
-        const { error: err1 } = await client.from("dbo_operadores").upsert(payloadOp);
-        if (err1) throw err1;
+        await performSmartUpsert(client, "dbo_operadores", camelOp, lowerOp);
 
-        const payloadAuth = data.map((op: any) => ({
+        const camelAuth = data.map((op: any) => ({
           id: op.id,
           name: op.name,
           email: op.email,
           password: op.password || "123456",
           "accessLevel": op.accessLevel || "Operador",
-          accesslevel: op.accessLevel || "Operador",
           status: op.status || "Ativo",
           "lastLogin": op.lastAccess || "Nunca",
+          "createdAt": "2024-01-01"
+        }));
+        const lowerAuth = data.map((op: any) => ({
+          id: op.id,
+          name: op.name,
+          email: op.email,
+          password: op.password || "123456",
+          accesslevel: op.accessLevel || "Operador",
+          status: op.status || "Ativo",
           lastlogin: op.lastAccess || "Nunca",
-          "createdAt": "2024-01-01",
           createdat: "2024-01-01"
         }));
-        const { error: err2 } = await client.from("dbo_usuarios_autenticacao").upsert(payloadAuth);
-        if (err2) {
-          console.warn("Aviso dbo_usuarios_autenticacao:", err2.message);
+        try {
+          await performSmartUpsert(client, "dbo_usuarios_autenticacao", camelAuth, lowerAuth);
+        } catch (authErr: any) {
+          console.warn("Aviso dbo_usuarios_autenticacao:", authErr.message);
         }
       } else if (key === "displan_trips") {
-        const payloadTrips = data.map((t: any) => ({
+        const camelTrips = data.map((t: any) => ({
           id: t.id,
           plate: t.plate,
-          "driverName": t.driverName,
-          drivername: t.driverName,
+          "driverName": t.driverName || "",
           "assistantName": t.assistantName || "",
-          assistantname: t.assistantName || "",
           status: t.status,
           macro: t.macro || "São Paulo - SP",
           "originCity": t.originCity || "São Paulo, SP",
-          origincity: t.originCity || "São Paulo, SP",
           "destinationCity": t.destinationCity || "",
-          destinationcity: t.destinationCity || "",
           "destinationName": t.destinationName || "",
-          destinationname: t.destinationName || "",
           observations: t.observations || "",
           "departureTime": t.departureTime || "08:00",
-          departuretime: t.departureTime || "08:00",
           "initialKm": Number(t.initialKm || 0),
-          initialkm: Number(t.initialKm || 0),
           "finalKm": String(t.finalKm || ""),
+          efficiency: Number(t.efficiency || 95),
+          signalization: t.signalization || "100% OK",
+          stops: Array.isArray(t.stops) ? t.stops : [],
+          date: t.date || "",
+          "fleetNumber": t.fleetNumber || ""
+        }));
+        const lowerTrips = data.map((t: any) => ({
+          id: t.id,
+          plate: t.plate,
+          drivername: t.driverName || "",
+          assistantname: t.assistantName || "",
+          status: t.status,
+          macro: t.macro || "São Paulo - SP",
+          origincity: t.originCity || "São Paulo, SP",
+          destinationcity: t.destinationCity || "",
+          destinationname: t.destinationName || "",
+          observations: t.observations || "",
+          departuretime: t.departureTime || "08:00",
+          initialkm: Number(t.initialKm || 0),
           finalkm: String(t.finalKm || ""),
           efficiency: Number(t.efficiency || 95),
           signalization: t.signalization || "100% OK",
           stops: Array.isArray(t.stops) ? t.stops : [],
           date: t.date || "",
-          "fleetNumber": t.fleetNumber || "",
           fleetnumber: t.fleetNumber || ""
         }));
-        const { error } = await client.from("dbo_viagens").upsert(payloadTrips);
-        if (error) throw error;
+        await performSmartUpsert(client, "dbo_viagens", camelTrips, lowerTrips);
       } else if (key === "displan_audit_logs") {
         const payloadLogs = data.map((l: any) => ({
           id: l.id,
@@ -811,8 +869,7 @@ export default function Page() {
           metadata: l.metadata || "",
           timestamp: l.timestamp || new Date().toISOString()
         }));
-        const { error } = await client.from("dbo_logs_auditoria").upsert(payloadLogs);
-        if (error) throw error;
+        await performSmartUpsert(client, "dbo_logs_auditoria", payloadLogs);
       }
 
       setSupabaseStatus("connected");
