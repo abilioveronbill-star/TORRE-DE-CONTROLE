@@ -211,6 +211,21 @@ function getTripArrivalTime(trip: Trip | undefined): string {
 
 type TripStatus = "Alerta" | "Em Trânsito" | "Parado" | "Chegada no Cliente" | "CHEGADA NO CLIENTE" | "Finalizada";
 
+interface ManualPosition {
+  location: string;
+  observedAt: number;
+  speed?: number;
+  updatedAt?: number;
+}
+
+const MANUAL_POSITIONS_KEY = "displan_manual_positions_v1";
+const fleetPlate = (plate: string) => plate.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+function readManualPositions(): Record<string, ManualPosition> {
+  const stored = localStorage.getItem(MANUAL_POSITIONS_KEY);
+  return stored ? JSON.parse(stored) : {};
+}
+
 interface Trip {
   id: string;
   plate: string;
@@ -625,7 +640,28 @@ export default function Page() {
   // Search & Filters
   const [searchTerm, setSearchTerm] = React.useState("");
   const [searchInputValue, setSearchInputValue] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState("FINALIZADA");
+  const [statusFilter, setStatusFilter] = React.useState("ATIVAS");
+  const [localPositions, setLocalPositions] = React.useState<Record<string, ManualPosition>>({});
+  const [positionTripId, setPositionTripId] = React.useState<string | null>(null);
+  const [positionError, setPositionError] = React.useState("");
+  const positionDialog = React.useRef<HTMLDialogElement>(null);
+  React.useEffect(() => {
+    const load = () => {
+      try {
+        setLocalPositions(readManualPositions());
+      } catch {
+        setPositionError("Não foi possível ler as posições salvas neste navegador.");
+      }
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === MANUAL_POSITIONS_KEY || event.key === null) load();
+    };
+    load();
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
+  const [simulatedPositions, setSimulatedPositions] = React.useState<Record<string, { location: string; receivedAt: number }>>({});
   const [startDateFilter, setStartDateFilter] = React.useState("");
   const [endDateFilter, setEndDateFilter] = React.useState("");
   const [tripVehicleSearch, setTripVehicleSearch] = React.useState("");
@@ -687,9 +723,83 @@ export default function Page() {
   // -----------------------------------------------------------------------------
   // SUPABASE INTEGRATION FUNCTIONS & HELPERS
   // -----------------------------------------------------------------------------
-  const getActiveClient = () => {
-    return getSupabaseClient(supabaseUrlInput, supabaseKeyInput);
-  };
+  const activeClient = React.useMemo(
+    () => typeof window === "undefined" ? null : getSupabaseClient(supabaseUrlInput, supabaseKeyInput),
+    [supabaseUrlInput, supabaseKeyInput]
+  );
+  const getActiveClient = () => activeClient;
+  const [sharedPositions, setSharedPositions] = React.useState<Record<string, ManualPosition>>({});
+  const [positionAccess, setPositionAccess] = React.useState(false);
+  const [positionSyncError, setPositionSyncError] = React.useState("");
+  const [savingPosition, setSavingPosition] = React.useState(false);
+  const operatorEmail = currentUser?.email?.trim().toLowerCase();
+  const manualPositions = { ...localPositions, ...sharedPositions };
+
+  React.useEffect(() => {
+    setSharedPositions({});
+    setPositionAccess(false);
+    setPositionSyncError("");
+    if (!activeClient || !operatorEmail) return;
+
+    let stopped = false;
+    let inFlight = false;
+    const loadPositions = async () => {
+      if (inFlight || stopped) return;
+      inFlight = true;
+      try {
+        const { data: { session }, error: sessionError } = await activeClient.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (stopped) return;
+        const allowed = session?.user.email?.trim().toLowerCase() === operatorEmail &&
+          session.user.app_metadata.displan_positions === true;
+        setPositionAccess(allowed);
+        if (!allowed) {
+          setSharedPositions({});
+          setPositionSyncError("");
+          return;
+        }
+
+        const positions: Record<string, ManualPosition> = {};
+        const batchSize = 75;
+        for (let offset = 0; offset < trips.length; offset += batchSize) {
+          const ids = trips.slice(offset, offset + batchSize).map(trip => trip.id);
+          const { data, error } = await activeClient.from("dbo_posicoes_manuais")
+            .select("trip_id, location, observed_at, speed, updated_at").in("trip_id", ids);
+          if (error) throw error;
+          if (stopped) return;
+          for (const row of data) {
+            positions[row.trip_id] = {
+              location: row.location,
+              observedAt: Date.parse(row.observed_at),
+              speed: row.speed ?? undefined,
+              updatedAt: Date.parse(row.updated_at)
+            };
+          }
+        }
+        if (stopped) return;
+        setPositionSyncError("");
+        setSharedPositions(previous => {
+          for (const trip of trips) {
+            const last = previous[trip.id];
+            if (last?.updatedAt && last.updatedAt > (positions[trip.id]?.updatedAt ?? 0)) {
+              positions[trip.id] = last;
+            }
+          }
+          return positions;
+        });
+      } catch {
+        if (!stopped) setPositionSyncError("Não foi possível consultar as posições no Supabase.");
+      } finally {
+        inFlight = false;
+      }
+    };
+    void loadPositions();
+    const timer = window.setInterval(loadPositions, 15000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [activeClient, operatorEmail, trips]);
 
   const deleteFromSupabase = async (table: string, idColumn: string, idValue: string) => {
     try {
@@ -1471,6 +1581,9 @@ export default function Page() {
   };
 
   const handleLogout = () => {
+    void activeClient?.auth.signOut({ scope: "local" });
+    setSharedPositions({});
+    setPositionAccess(false);
     setCurrentUser(null);
     localStorage.removeItem("displan_current_user");
     triggerToast("Sessão encerrada com sucesso.");
@@ -1697,7 +1810,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
       observations: formTripObservations || undefined,
       departureTime: formTripTime || liveClock.substring(0, 5),
       initialKm: formTripInitialKm || 100000,
-      finalKm: formTripStatus === "Finalizada" ? formTripInitialKm + 350 : "--",
+      finalKm: "--",
       efficiency: formTripStatus === "Alerta" ? 35 : formTripStatus === "Finalizada" ? 100 : 85,
       signalization: formTripStatus === "Alerta" ? "Excesso Velocidade" : "Há menos de 1 min",
       date: new Date().toLocaleDateString("pt-BR"),
@@ -1753,7 +1866,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
       if (t.id === tripId) {
         let updatedTrip = { ...t, [fieldName]: value };
 
-        // If trip status is updated to "Finalizada", automatically finalize all stops & set finalKm if not set
+        // If trip status is updated to "Finalizada", automatically finalize all stops
         if (fieldName === "status" && value === "Finalizada") {
           const currentStops = getTripDeliveryStops(t).map(stop => {
             const hasArrival = stop.chegada && stop.chegada !== "--:--" && stop.chegada !== "PENDENTE";
@@ -1764,10 +1877,6 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
             };
           });
           updatedTrip.stops = currentStops;
-          
-          if (updatedTrip.finalKm === "--" || !updatedTrip.finalKm) {
-            updatedTrip.finalKm = (updatedTrip.initialKm || 100000) + 350;
-          }
         }
         
         // If trip status is updated to "Em Trânsito", and all stops are finalized, reopen them to EM ANDAMENTO / PENDENTE
@@ -1825,9 +1934,6 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
           
           if (allFinalized) {
             updatedTrip.status = "Finalizada";
-            if (updatedTrip.finalKm === "--" || !updatedTrip.finalKm) {
-              updatedTrip.finalKm = (updatedTrip.initialKm || 100000) + 350;
-            }
           } else {
             // If any stop is "EM ANDAMENTO" or "CHEGADA NO CLIENTE", ensure the trip status is "Em Trânsito" or "Alerta" (but not "Finalizada")
             const anyActive = currentStops.some(stop => 
@@ -2129,87 +2235,83 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   // -----------------------------------------------------------------------------
   // SIMULATOR TRIGGER
   // -----------------------------------------------------------------------------
-  const simulateTelemetryAlert = () => {
-    if (trips.length === 0) return;
-    
-    // Pick random trip
-    const index = getRandomIndex(trips.length);
-    const trip = trips[index];
+  const registeredPlates = new Set(vehicles.map(vehicle => fleetPlate(vehicle.plate)));
+  const positionTrip = trips.find(trip => trip.id === positionTripId);
+  const activePosition = positionTrip ? manualPositions[positionTrip.id] : undefined;
 
-    // Array of event options
-    const events: { status: TripStatus; macro: string; signal: string; logType: "success" | "error" | "info"; msg: string }[] = [
-      {
-        status: "Alerta",
-        macro: "Salvador - BA",
-        signal: "Há 1 min",
-        logType: "error",
-        msg: `ALERTA DE SEGURANÇA: Botão de pânico pressionado por ${trip.driverName} no veículo ${trip.plate}!`,
-      },
-      {
-        status: "Alerta",
-        macro: "Porto Alegre - RS",
-        signal: "Há 2 min",
-        logType: "error",
-        msg: `Alerta: Veículo ${trip.plate} (${trip.driverName}) excedeu limite de 110 km/h na BR-116.`,
-      },
-      {
-        status: "Alerta",
-        macro: "Recife - PE",
-        signal: "Há 4 min",
-        logType: "error",
-        msg: `Aviso: Veículo ${trip.plate} parado em área de risco por mais de 10 minutos.`,
-      },
-      {
-        status: "Em Trânsito",
-        macro: "Brasília - DF",
-        signal: "Há menos de 1 min",
-        logType: "success",
-        msg: `Sucesso: Viagem ${trip.id} voltou à rota programada e alertas foram sanados.`,
-      },
-      {
-        status: "Finalizada",
-        macro: "Fortaleza - CE",
-        signal: "Há 1 min",
-        logType: "success",
-        msg: `Sucesso: Viagem ${trip.id} finalizada. Descarregamento confirmado no cliente.`,
-      },
-    ];
+  const openPositionEditor = (trip: Trip) => {
+    setPositionError("");
+    setPositionTripId(trip.id);
+    positionDialog.current?.showModal();
+  };
 
-    const event = getRandomItem(events);
-
-    const updatedTrips = trips.map((t, idx) => {
-      if (idx === index) {
-        return {
-          ...t,
-          status: event.status,
-          macro: event.macro,
-          signalization: event.signal,
-          efficiency: event.status === "Alerta" ? 30 : event.status === "Finalizada" ? 100 : 92,
-        };
-      }
-      return t;
-    });
-
-    setTrips(updatedTrips);
-    saveState("displan_trips", updatedTrips);
-
-    // Also update associated vehicle status
-    if (event.status === "Finalizada") {
-      const updatedVehicles = vehicles.map(v => 
-        v.plate.toLowerCase() === trip.plate.toLowerCase() ? { ...v, status: "DISPONÍVEL" as const, fuelLevel: Math.max(15, v.fuelLevel - 20) } : v
-      );
-      setVehicles(updatedVehicles);
-      saveState("displan_vehicles", updatedVehicles);
-    } else {
-      const updatedVehicles = vehicles.map(v => 
-        v.plate.toLowerCase() === trip.plate.toLowerCase() ? { ...v, status: "EM ROTA" as const } : v
-      );
-      setVehicles(updatedVehicles);
-      saveState("displan_vehicles", updatedVehicles);
+  const saveManualPosition = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (savingPosition) return;
+    if (!activeClient || !positionAccess) {
+      setPositionError("Entre com uma conta do Supabase autorizada para registrar posições.");
+      return;
+    }
+    if (!positionTrip || positionTrip.status === "Finalizada" ||
+        !registeredPlates.has(fleetPlate(positionTrip.plate))) {
+      setPositionError("Selecione uma viagem ativa de um veículo cadastrado na frota.");
+      return;
     }
 
-    addAuditLog(event.logType, event.msg, `Veículo: ${trip.plate}`);
-    triggerToast(event.msg);
+    const fields = new FormData(event.currentTarget);
+    const location = String(fields.get("location") ?? "").trim();
+    const observationTime = String(fields.get("observedAt") ?? "");
+    const observedAt = observationTime ? Date.parse(observationTime + "-03:00") : Date.now();
+    const speedInput = String(fields.get("speed") ?? "");
+    const speed = speedInput === "" ? undefined : Number(speedInput);
+    if (!location || !Number.isFinite(observedAt) || observedAt > Date.now() ||
+        (speed !== undefined && (!Number.isInteger(speed) || speed < 0 || speed > 250))) {
+      setPositionError("Informe o local e confira a data, o horário e a velocidade.");
+      return;
+    }
+
+    setSavingPosition(true);
+    setPositionError("");
+    try {
+      const { data, error } = await activeClient.from("dbo_posicoes_manuais").upsert({
+        trip_id: positionTrip.id,
+        plate: fleetPlate(positionTrip.plate),
+        location,
+        observed_at: new Date(observedAt).toISOString(),
+        speed: speed ?? null
+      }, { onConflict: "trip_id" }).select("updated_at").single();
+      if (error) {
+        setPositionError(error.code === "P0001" ? error.message :
+          "O Supabase não confirmou o registro. Confira a conexão e a viagem no banco.");
+        return;
+      }
+      setSharedPositions(positions => ({
+        ...positions,
+        [positionTrip.id]: { location, observedAt, speed, updatedAt: Date.parse(data.updated_at) }
+      }));
+      positionDialog.current?.close();
+      triggerToast(`Posição de ${positionTrip.plate} salva para a equipe.`);
+    } catch {
+      setPositionError("O Supabase não confirmou o registro. Confira a última posição antes de tentar novamente.");
+    } finally {
+      setSavingPosition(false);
+    }
+  };
+
+  const simulateTelemetryAlert = () => {
+    const activeTrips = trips.filter(trip => trip.status !== "Finalizada");
+    if (activeTrips.length === 0) {
+      triggerToast("Não há viagens ativas para simular.");
+      return;
+    }
+
+    const trip = getRandomItem(activeTrips);
+    const location = getRandomItem(["Salvador/BA", "Porto Alegre/RS", "Recife/PE", "Brasília/DF"]);
+    setSimulatedPositions(positions => ({
+      ...positions,
+      [trip.id]: { location, receivedAt: Date.now() }
+    }));
+    triggerToast(`Simulação: posição de ${trip.plate} recebida em ${location}.`);
   };
 
   // -----------------------------------------------------------------------------
@@ -2430,10 +2532,12 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
   // -----------------------------------------------------------------------------
   // FILTERING LOGIC
   // -----------------------------------------------------------------------------
+  const tripSearch = searchTerm.trim().toLocaleLowerCase("pt-BR");
   const filteredTrips = trips.filter(t => {
-    const matchesSearch = (t.plate || "").toLowerCase().includes((searchTerm || "").toLowerCase()) || 
-                          (t.driverName || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
-                          (t.macro || "").toLowerCase().includes((searchTerm || "").toLowerCase());
+    const matchesSearch = [
+      t.id, t.plate, t.fleetNumber, t.driverName, t.macro, getNextDestination(t),
+      ...getTripDeliveryStops(t).map(stop => stop.destino)
+    ].some(value => String(value ?? "").toLocaleLowerCase("pt-BR").includes(tripSearch));
     const matchesStatus = statusFilter === "TODOS" || 
                           (statusFilter === "ALERTA" && t.status === "Alerta") ||
                           (statusFilter === "EM_TRANSITO" && t.status === "Em Trânsito") ||
@@ -2802,7 +2906,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
         {/* Menu Navigation */}
         <nav className="flex-grow p-4 space-y-1">
           <button
-            onClick={() => { setActiveTab("monitoring"); setSearchTerm(""); setSearchInputValue(""); setStatusFilter("TODOS"); }}
+            onClick={() => { setActiveTab("monitoring"); setSearchTerm(""); setSearchInputValue(""); setStatusFilter("ATIVAS"); }}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-md text-sm font-semibold transition-colors ${
               activeTab === "monitoring" ? "bg-black text-white" : "text-slate-400 hover:bg-slate-800 hover:text-white"
             }`}
@@ -2910,7 +3014,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
             {/* Header Title */}
             <div className="mb-6">
               <h1 className="text-3xl font-bold tracking-tight text-black">Monitoramento de Viagens</h1>
-              <p className="text-sm text-slate-500 mt-1">Visão geral em tempo real de cargas ativas, alertas de sensores e produtividade.</p>
+              <p className="text-sm text-slate-500 mt-1">Acompanhe viagens, entregas e alertas operacionais.</p>
             </div>
 
 
@@ -3146,7 +3250,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
               <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-slate-50">
                 <h2 className="font-bold text-slate-800 flex items-center gap-2">
                   <Navigation className="h-4 w-4 text-black" />
-                  <span>Viagens Ativas</span>
+                  <span>{statusFilter === "ATIVAS" ? "Viagens Ativas" : "Viagens"}</span>
                 </h2>
 
                 <div className="flex items-center gap-2">
@@ -3217,16 +3321,17 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                       <th className="px-4 py-3">DESTINO</th>
                       <th className="px-4 py-3">HORA INICIAL</th>
                       <th className="px-4 py-3">HORA CHEGADA</th>
-                      <th className="px-4 py-3">STATUS_DA VIAGEM</th>
+                      <th className="px-4 py-3">STATUS DA VIAGEM</th>
+                      <th className="px-4 py-3">ÚLTIMA POSIÇÃO</th>
                       <th className="px-4 py-3 text-right">TRAJETO</th>
-                      <th className="px-4 py-3 text-center">EXCLUIR</th>
+                      <th className="px-4 py-3 text-center">AÇÕES</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 text-sm">
                     {filteredTrips.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="px-4 py-10 text-center text-xs text-slate-400 font-medium">
-                          Nenhuma viagem ativa encontrada com as especificações inseridas.
+                        <td colSpan={9} className="px-4 py-10 text-center text-xs text-slate-400 font-medium">
+                          Nenhuma viagem encontrada com os filtros selecionados.
                         </td>
                       </tr>
                     ) : (
@@ -3241,6 +3346,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                           <td className="px-4 py-3.5">
                             <button
                               onClick={() => {
+                                setActiveTripSearch("");
                                 setSelectedActiveTripId(trip.id);
                                 setActiveTab("active_trips");
                                 triggerToast(`Direcionado para Viagens Ativas: editando Boletim ${trip.id}`);
@@ -3283,6 +3389,34 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               <option value="Finalizada" className="bg-white text-blue-800">Finalizada</option>
                             </select>
                           </td>
+                          <td className="px-4 py-3 text-xs text-slate-600">
+                            {manualPositions[trip.id] ? (
+                              <>
+                                <span className="block font-semibold text-slate-800">{manualPositions[trip.id].location}</span>
+                                <span className="block text-slate-500">{sharedPositions[trip.id] ? "Registro manual · compartilhado" : "Registro manual · neste navegador"}</span>
+                                <time dateTime={new Date(manualPositions[trip.id].observedAt).toISOString()}>
+                                  {new Date(manualPositions[trip.id].observedAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}
+                                </time>
+                                {manualPositions[trip.id].speed !== undefined && (
+                                  <span className="block">{manualPositions[trip.id].speed} km/h</span>
+                                )}
+                              </>
+                            ) : simulatedPositions[trip.id] && trip.status !== "Finalizada" ? (
+                              <>
+                                <span className="block font-semibold text-amber-800">Simulação · {simulatedPositions[trip.id].location}</span>
+                                <time dateTime={new Date(simulatedPositions[trip.id].receivedAt).toISOString()}>
+                                  {new Date(simulatedPositions[trip.id].receivedAt).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo" })} (Brasília)
+                                </time>
+                              </>
+                            ) : "Sem posição registrada"}
+                            {trip.status !== "Finalizada" && registeredPlates.has(fleetPlate(trip.plate)) && (
+                              <button type="button" onClick={() => openPositionEditor(trip)}
+                                className="mt-2 block font-semibold text-blue-700 hover:underline"
+                                aria-label={`Atualizar posição de ${trip.plate}`}>
+                                Atualizar posição
+                              </button>
+                            )}
+                          </td>
                           <td className="px-4 py-3 text-right">
                             <button
                               onClick={() => handleViewDriverRouteByTrip(trip)}
@@ -3293,7 +3427,18 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                               <span>Trajeto</span>
                             </button>
                           </td>
-                          <td className="px-4 py-3 text-center">
+                          <td className="px-4 py-3 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveTripSearch("");
+                                setSelectedActiveTripId(trip.id);
+                                setActiveTab("active_trips");
+                              }}
+                              className="mr-2 px-2 py-1.5 text-xs font-semibold text-blue-700 hover:underline"
+                            >
+                              Editar
+                            </button>
                             <button 
                               onClick={() => deleteTrip(trip.id)}
                               className="p-1.5 text-slate-400 hover:text-red-600 rounded hover:bg-red-50 transition-colors cursor-pointer"
@@ -3308,6 +3453,40 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                   </tbody>
                 </table>
               </div>
+
+              {positionSyncError && <p role="status" className="px-4 py-2 text-sm text-amber-800">{positionSyncError}</p>}
+              <dialog ref={positionDialog} aria-labelledby="manual-position-title"
+                className="m-auto w-[calc(100%-2rem)] max-w-md rounded-xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-black/50"
+                onClose={() => setPositionTripId(null)}>
+                {positionTrip && (
+                  <form key={positionTrip.id} onSubmit={saveManualPosition} className="space-y-4">
+                    <h2 id="manual-position-title" className="text-lg font-bold">Posição de {positionTrip.plate}</h2>
+                    <p className="text-sm text-slate-600">A posição é informada manualmente e compartilhada com a equipe pelo Supabase.</p>
+                    <label className="block text-sm font-medium">
+                      Local da última posição
+                      <input name="location" required maxLength={160} defaultValue={activePosition?.location}
+                        placeholder="Ex.: Guarulhos/SP, km 210 da Dutra"
+                        className="mt-1 block w-full rounded border border-slate-300 p-2" />
+                    </label>
+                    <label className="block text-sm font-medium">
+                      Data e hora da posição (Brasília)
+                      <input name="observedAt" type="datetime-local"
+                        className="mt-1 block w-full rounded border border-slate-300 p-2" />
+                      <span className="text-xs text-slate-600">Em branco, registra a hora do lançamento.</span>
+                    </label>
+                    <label className="block text-sm font-medium">
+                      Velocidade (km/h, opcional)
+                      <input name="speed" type="number" min="0" max="250" step="1"
+                        className="mt-1 block w-full rounded border border-slate-300 p-2" />
+                    </label>
+                    {positionError && <p role="alert" className="text-sm text-red-700">{positionError}</p>}
+                    <div className="flex justify-end gap-3">
+                      <button type="button" onClick={() => positionDialog.current?.close()} className="rounded px-3 py-2 text-sm">Cancelar</button>
+                      <button type="submit" disabled={savingPosition} className="rounded bg-slate-900 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{savingPosition ? "Salvando…" : "Salvar posição"}</button>
+                    </div>
+                  </form>
+                )}
+              </dialog>
 
               {/* Table Footer operator login card context */}
               <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col md:flex-row justify-between items-center text-xs text-slate-500 gap-4">
@@ -5267,7 +5446,7 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
           ----------------------------------------------------------------------- */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 h-16 flex justify-around items-center z-40 shadow-lg">
         <button
-          onClick={() => { setActiveTab("monitoring"); setSearchTerm(""); setSearchInputValue(""); setStatusFilter("TODOS"); }}
+          onClick={() => { setActiveTab("monitoring"); setSearchTerm(""); setSearchInputValue(""); setStatusFilter("ATIVAS"); }}
           className={`flex flex-col items-center justify-center text-xs font-semibold ${
             activeTab === "monitoring" ? "text-black" : "text-slate-400"
           }`}
@@ -5534,8 +5713,8 @@ Gerado via Displan Torre de Controle em ${new Date().toLocaleString("pt-BR")}.
                       setFormTripDestinationCity(prevTripFound.destinationCity || "");
                       setFormTripDestinationName(prevTripFound.destinationName || "");
                       setFormTripAssistant(prevTripFound.assistantName || "Valdeci");
-                      if (typeof prevTripFound.initialKm === "number") {
-                        setFormTripInitialKm(prevTripFound.initialKm + 350);
+                      if (typeof prevTripFound.finalKm === "number") {
+                        setFormTripInitialKm(prevTripFound.finalKm);
                       }
                       triggerToast("Dados da viagem anterior preenchidos automaticamente!");
                       setPrevTripFound(null); // Hide banner once used
